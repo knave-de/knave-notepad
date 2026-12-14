@@ -520,13 +520,7 @@ fn library_and_settings_rows_align_at_small_window_size() {
     let hover = app
         .view
         .scene
-        .computed_style_for(
-            ElementId(1000),
-            InteractionState {
-                hovered: true,
-                ..Default::default()
-            },
-        )
+        .computed_style_for(ElementId(1000), InteractionState::default().hovered(true))
         .unwrap();
     assert_ne!(normal.style.background, hover.style.background);
     app.action(Action::Activated(ElementId(5))).unwrap();

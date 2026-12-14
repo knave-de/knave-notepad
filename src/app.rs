@@ -83,27 +83,18 @@ pub struct Notes {
         Rc<RefCell<modalkit::editing::store::Store<modalkit::editing::application::EmptyInfo>>>,
     save_error: Option<String>,
 }
-trait Enabled {
-    fn enabled(self, value: bool) -> Self;
-}
-impl Enabled for Element {
-    fn enabled(mut self, value: bool) -> Self {
-        self.enabled = value;
-        self
-    }
-}
 fn label(id: u64, value: impl Into<String>) -> Element {
     let mut e = Element::new(id, Widget::Text(value.into()));
     e.paint_surface = false;
     e
 }
 fn button(id: u64, value: impl Into<String>) -> Element {
-    Element::new(id, Widget::Button(value.into())).layout(Layout {
-        width: Length::Px(84.0),
-        height: Length::Px(34.0),
-        padding: 6.0,
-        ..Default::default()
-    })
+    Element::new(id, Widget::Button(value.into())).layout(
+        Layout::new()
+            .width(Length::Px(84.0))
+            .height(Length::Px(34.0))
+            .padding(6.0),
+    )
 }
 fn compact(id: u64, value: impl Into<String>) -> Element {
     let mut e = button(id, value);
@@ -145,13 +136,13 @@ fn overflow_menu(id: u64, icon_id: u64, name: &str, items: Vec<MenuItem>) -> Ele
             items,
         },
     )
-    .layout(Layout {
-        flow: Flow::Overlay,
-        align: Align::Center,
-        width: Length::Px(34.0),
-        height: Length::Px(34.0),
-        ..Default::default()
-    })
+    .layout(
+        Layout::new()
+            .flow(Flow::Overlay)
+            .align(Align::Center)
+            .width(Length::Px(34.0))
+            .height(Length::Px(34.0)),
+    )
     .children(vec![icon.element(icon_id)]);
     menu.semantics.name = Some(name.into());
     menu.tooltip = Some(name.into());
@@ -173,30 +164,25 @@ fn file_dialog(message: String, choices: &[(u64, &str)]) -> Element {
     Element::new(100, Widget::Popup { modal: true })
         .children(vec![
             message,
-            row(109, actions).layout(Layout {
-                flow: Flow::Row,
-                height: Length::Px(34.0),
-                gap: 6.0,
-                ..Default::default()
-            }),
+            row(109, actions).layout(
+                Layout::new()
+                    .flow(Flow::Row)
+                    .height(Length::Px(34.0))
+                    .gap(6.0),
+            ),
         ])
-        .layout(Layout {
-            width: Length::Px(572.0),
-            height: Length::Px(180.0),
-            padding: 16.0,
-            gap: 12.0,
-            ..Default::default()
-        })
+        .layout(
+            Layout::new()
+                .width(Length::Px(572.0))
+                .height(Length::Px(180.0))
+                .padding(16.0)
+                .gap(12.0),
+        )
 }
 
 fn row(id: u64, children: Vec<Element>) -> Element {
     let mut e = Element::new(id, Widget::Panel)
-        .layout(Layout {
-            flow: Flow::Row,
-            align: Align::Center,
-            gap: 6.0,
-            ..Default::default()
-        })
+        .layout(Layout::new().flow(Flow::Row).align(Align::Center).gap(6.0))
         .children(children);
     e.paint_surface = false;
     e
@@ -207,13 +193,8 @@ fn panel(id: u64, children: Vec<Element>) -> Element {
     e
 }
 fn field(id: u64, value: &str) -> AppResult<Element> {
-    Ok(
-        Element::new(id, Widget::TextInput(TextEdit::new(value)?)).layout(Layout {
-            height: Length::Px(32.0),
-            padding: 6.0,
-            ..Default::default()
-        }),
-    )
+    Ok(Element::new(id, Widget::TextInput(TextEdit::new(value)?))
+        .layout(Layout::new().height(Length::Px(32.0)).padding(6.0)))
 }
 fn toggle(id: u64, value: &str, checked: bool) -> Element {
     Element::new(
@@ -223,10 +204,7 @@ fn toggle(id: u64, value: &str, checked: bool) -> Element {
             checked,
         },
     )
-    .layout(Layout {
-        height: Length::Px(36.0),
-        ..Default::default()
-    })
+    .layout(Layout::new().height(Length::Px(36.0)))
 }
 fn heading(id: u64, text: &str) -> Element {
     Element::heading(id, text, knave_ui::HeadingLevel::H2)
@@ -252,13 +230,13 @@ fn stepper(
             compact(plus, "+").enabled(can_plus),
         ],
     )
-    .layout(Layout {
-        flow: Flow::Row,
-        align: Align::Center,
-        height: Length::Px(44.0),
-        gap: 8.0,
-        ..Default::default()
-    })
+    .layout(
+        Layout::new()
+            .flow(Flow::Row)
+            .align(Align::Center)
+            .height(Length::Px(44.0))
+            .gap(8.0),
+    )
 }
 impl Notes {
     pub fn new(storage: Storage) -> AppResult<Self> {
@@ -971,13 +949,13 @@ impl Notes {
                 [Some(tab), Some(close), bookmark].into_iter().flatten()
             })
             .collect();
-        let mut strip = panel(STRIP.0, children).layout(Layout {
-            flow: Flow::Overlay,
-            align: Align::Start,
-            height: Length::Px(38.0),
-            gap: 0.0,
-            ..Default::default()
-        });
+        let mut strip = panel(STRIP.0, children).layout(
+            Layout::new()
+                .flow(Flow::Overlay)
+                .align(Align::Start)
+                .height(Length::Px(38.0))
+                .gap(0.0),
+        );
         strip.paint_surface = false;
         strip
     }
@@ -1065,13 +1043,13 @@ impl Notes {
         }
         tools.push(icon_button(5, "settings", "Settings"));
         let mut header = row(1, tools)
-            .layout(Layout {
-                flow: Flow::Row,
-                height: Length::Px(46.0),
-                padding: 6.0,
-                gap: 6.0,
-                ..Default::default()
-            })
+            .layout(
+                Layout::new()
+                    .flow(Flow::Row)
+                    .height(Length::Px(46.0))
+                    .padding(6.0)
+                    .gap(6.0),
+            )
             .class("header");
         header.paint_surface = true;
         header.layout.align = Align::Center;
@@ -1092,12 +1070,12 @@ impl Notes {
             if self.view.page == Page::Overview {
                 library = library.class("library-active");
             }
-            let mut tab_list = row(18, vec![library, strip]).layout(Layout {
-                flow: Flow::Row,
-                height: Length::Px(38.0),
-                gap: 0.0,
-                ..Default::default()
-            });
+            let mut tab_list = row(18, vec![library, strip]).layout(
+                Layout::new()
+                    .flow(Flow::Row)
+                    .height(Length::Px(38.0))
+                    .gap(0.0),
+            );
             tab_list.semantics.role = Some(Role::TabList);
             body.push(tab_list);
         }
@@ -1113,13 +1091,13 @@ impl Notes {
                             compact(75, "×"),
                         ],
                     )
-                    .layout(Layout {
-                        flow: Flow::Row,
-                        height: Length::Px(40.0),
-                        padding: 4.0,
-                        gap: 4.0,
-                        ..Default::default()
-                    }),
+                    .layout(
+                        Layout::new()
+                            .flow(Flow::Row)
+                            .height(Length::Px(40.0))
+                            .padding(4.0)
+                            .gap(4.0),
+                    ),
                 );
                 body.push(
                     row(
@@ -1130,13 +1108,13 @@ impl Notes {
                             button(78, "Replace all"),
                         ],
                     )
-                    .layout(Layout {
-                        flow: Flow::Row,
-                        height: Length::Px(40.0),
-                        padding: 4.0,
-                        gap: 4.0,
-                        ..Default::default()
-                    }),
+                    .layout(
+                        Layout::new()
+                            .flow(Flow::Row)
+                            .height(Length::Px(40.0))
+                            .padding(4.0)
+                            .gap(4.0),
+                    ),
                 );
             }
             if self.view.command_open {
@@ -1152,21 +1130,17 @@ impl Notes {
                             field(80, &self.view.command)?,
                         ],
                     )
-                    .layout(Layout {
-                        flow: Flow::Row,
-                        height: Length::Px(40.0),
-                        padding: 4.0,
-                        ..Default::default()
-                    }),
+                    .layout(
+                        Layout::new()
+                            .flow(Flow::Row)
+                            .height(Length::Px(40.0))
+                            .padding(4.0),
+                    ),
                 );
             }
             // A focus/IME target only. The document is rendered by paint::document, never TextInput.
-            let mut surface =
-                Element::new(EDITOR.0, Widget::Button(String::new())).layout(Layout {
-                    height: Length::Fill,
-                    gap: 0.0,
-                    ..Default::default()
-                });
+            let mut surface = Element::new(EDITOR.0, Widget::Button(String::new()))
+                .layout(Layout::new().height(Length::Fill).gap(0.0));
             surface.paint_surface = false;
             surface.cursor = Some(CursorShape::Text);
             body.push(surface);
@@ -1197,11 +1171,11 @@ impl Notes {
                 },
             )
             .class("sort-dropdown")
-            .layout(Layout {
-                width: Length::Px(180.0),
-                height: Length::Px(34.0),
-                ..Default::default()
-            });
+            .layout(
+                Layout::new()
+                    .width(Length::Px(180.0))
+                    .height(Length::Px(34.0)),
+            );
             sort_dropdown.style.text.align = TextAlign::Start;
             sort_dropdown.layout.padding = 6.0;
             let mut sort_controls = row(57, vec![sort_label, sort_dropdown]);
@@ -1219,13 +1193,13 @@ impl Notes {
                         sort_controls,
                     ],
                 )
-                .layout(Layout {
-                    flow: Flow::Row,
-                    height: Length::Px(74.0),
-                    align: Align::Center,
-                    padding: 20.0,
-                    ..Default::default()
-                }),
+                .layout(
+                    Layout::new()
+                        .flow(Flow::Row)
+                        .height(Length::Px(74.0))
+                        .align(Align::Center)
+                        .padding(20.0),
+                ),
             );
             if let Some(id) = &self.view.pending_delete {
                 let title = self
@@ -1243,13 +1217,13 @@ impl Notes {
                             message,
                             row(93, vec![button(91, "Delete"), button(92, "Cancel")]),
                         ])
-                        .layout(Layout {
-                            width: Length::Px(360.0),
-                            height: Length::Px(150.0),
-                            padding: 20.0,
-                            gap: 20.0,
-                            ..Default::default()
-                        }),
+                        .layout(
+                            Layout::new()
+                                .width(Length::Px(360.0))
+                                .height(Length::Px(150.0))
+                                .padding(20.0)
+                                .gap(20.0),
+                        ),
                 );
             }
 
@@ -1263,13 +1237,13 @@ impl Notes {
                             name,
                             row(94, vec![button(87, "Save"), button(88, "Cancel")]),
                         ])
-                        .layout(Layout {
-                            width: Length::Px(360.0),
-                            height: Length::Px(190.0),
-                            padding: 20.0,
-                            gap: 16.0,
-                            ..Default::default()
-                        }),
+                        .layout(
+                            Layout::new()
+                                .width(Length::Px(360.0))
+                                .height(Length::Px(190.0))
+                                .padding(20.0)
+                                .gap(16.0),
+                        ),
                 );
             }
             let query = self.view.query.to_lowercase();
@@ -1358,28 +1332,23 @@ impl Notes {
                 .map(|(index, note)| {
                     let slot = (index % PAGE_SIZE) as u64;
                     let external = self.book.files.iter().any(|entry| entry.id == note.0.id);
-                    let mut cover =
-                        button(1000 + slot, "")
-                            .class("document-cover")
-                            .layout(Layout {
-                                width: Length::Fill,
-                                height: Length::Px(220.0),
-                                padding: 16.0,
-                                align: Align::Center,
-                                ..Default::default()
-                            });
+                    let mut cover = button(1000 + slot, "").class("document-cover").layout(
+                        Layout::new()
+                            .width(Length::Fill)
+                            .height(Length::Px(220.0))
+                            .padding(16.0)
+                            .align(Align::Center),
+                    );
                     let mut excerpt: String = note.0.text.chars().take(512).collect();
                     if excerpt.len() < note.0.text.len() {
                         excerpt.push('…');
                     }
                     let excerpt = excerpt.replace('\t', "    ");
                     let mut preview = label(10000 + slot, excerpt).class("document-preview");
-                    preview.layout = Layout {
-                        width: Length::Fill,
-                        height: Length::Fill,
-                        padding: 1.0,
-                        ..Default::default()
-                    };
+                    preview.layout = Layout::new()
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .padding(1.0);
                     preview.ellipsize = true;
                     preview.style.text.align = TextAlign::Start;
                     preview.style.text.wrap = knave_ui::TextWrap::WordOrGlyph;
@@ -1432,38 +1401,30 @@ impl Notes {
                     cover.semantics.name = Some(note.0.title());
                     cover.children = vec![
                         row(7000 + slot, vec![icon.element(92_000 + slot), title, menu]).layout(
-                            Layout {
-                                flow: Flow::Row,
-                                height: Length::Px(34.0),
-                                gap: 4.0,
-                                ..Default::default()
-                            },
+                            Layout::new()
+                                .flow(Flow::Row)
+                                .height(Length::Px(34.0))
+                                .gap(4.0),
                         ),
                         preview,
                         label(60000 + slot, modified)
                             .class("document-date")
-                            .layout(Layout {
-                                height: Length::Px(20.0),
-                                ..Default::default()
-                            }),
+                            .layout(Layout::new().height(Length::Px(20.0))),
                     ];
                     cover.layout.flow = Flow::Column;
                     cover.layout.gap = 12.0;
                     cover
                 })
                 .collect::<Vec<_>>();
-            let grid = panel(35, cards).layout(Layout {
-                flow: Flow::Grid { columns: cols },
-                padding: 20.0,
-                gap: 24.0,
-                ..Default::default()
-            });
+            let grid = panel(35, cards).layout(
+                Layout::new()
+                    .flow(Flow::Grid { columns: cols })
+                    .padding(20.0)
+                    .gap(24.0),
+            );
             body.push(
                 Element::new(34, Widget::Scroll)
-                    .layout(Layout {
-                        height: Length::Fill,
-                        ..Default::default()
-                    })
+                    .layout(Layout::new().height(Length::Fill))
                     .children(vec![grid]),
             );
             if self.view.results.is_empty() {
@@ -1522,18 +1483,11 @@ impl Notes {
                     "Tab indents. Shift+Tab unindents. Ctrl+Tab switches documents.",
                 ),
             ];
-            let settings = panel(59, settings).layout(Layout {
-                width: Length::Fill,
-                padding: 24.0,
-                gap: 8.0,
-                ..Default::default()
-            });
+            let settings = panel(59, settings)
+                .layout(Layout::new().width(Length::Fill).padding(24.0).gap(8.0));
             body.push(
                 Element::new(60, Widget::Scroll)
-                    .layout(Layout {
-                        height: Length::Fill,
-                        ..Default::default()
-                    })
+                    .layout(Layout::new().height(Length::Fill))
                     .children(vec![settings]),
             );
         }
@@ -1543,13 +1497,15 @@ impl Notes {
         let mut retry = button(61, "Retry save");
         retry.visible = self.save_error.is_some();
         retry.layout.height = Length::Px(24.0);
-        body.push(row(62, vec![status, retry]).class("status").layout(Layout {
-            flow: Flow::Row,
-            height: Length::Px(28.0),
-            padding: 4.0,
-            gap: 4.0,
-            ..Default::default()
-        }));
+        body.push(
+            row(62, vec![status, retry]).class("status").layout(
+                Layout::new()
+                    .flow(Flow::Row)
+                    .height(Length::Px(28.0))
+                    .padding(4.0)
+                    .gap(4.0),
+            ),
+        );
         // Resolve extra editor roles through theme tokens without overriding widgets.
         for (id, class) in [
             (90001, "note-surface"),
@@ -1613,11 +1569,7 @@ impl Notes {
                 &[(106, "Recover"), (107, "Discard"), (108, "Later")],
             ));
         }
-        let mut root = panel(0, body).layout(Layout {
-            height: Length::Fill,
-            gap: 0.0,
-            ..Default::default()
-        });
+        let mut root = panel(0, body).layout(Layout::new().height(Length::Fill).gap(0.0));
         root.paint_surface = true;
         self.view.scene.replace(root)?;
         self.view.scene.set_stylesheet(":root { color: var(--text); font-weight: 400; } menu-item { font-weight: 400; } .header { background-color: var(--surface-raised); border-bottom: 1px solid var(--border); } .library-active { background-color: var(--surface-selected); color: var(--accent); border-bottom: 2px solid var(--accent); } .status { background-color: var(--surface-raised); border-top: 1px solid var(--border); } .note-surface { color: var(--surface-raised); } .note-selection { color: var(--surface-selected); } .note-accent { color: var(--accent); } .note-on-accent { color: var(--on-accent); } .status { color: var(--text-secondary); } .document-cover { background-color: var(--surface-raised); border: 1px solid var(--border); border-radius: 12px; color: var(--text-secondary); font-size: 15px; font-weight: 400; } .document-cover:hover { background-color: var(--surface-selected); border-color: var(--accent); color: var(--accent); } .document-preview { color: var(--text-secondary); font-family: monospace; font-size: 13px; line-height: 19px; font-weight: 400; } .document-cover:hover .document-preview { color: var(--accent); } .document-cover:hover .document-title { color: var(--accent); } .document-date { color: var(--text-secondary); font-size: 11px; } .document-cover:focus { outline: 2px solid var(--accent); } .document-title { font-size: 13px; line-height: 16px; font-weight: 400; } .document-menu { font-weight: 400; background-color: transparent; border-width: 0px; box-shadow: none; } .document-menu:hover { background-color: var(--surface-hover); } .library-search { border: 1px solid var(--border-strong); background-color: var(--surface-raised); border-radius: 6px; } .sort-dropdown { text-align: left; } text-input { text-align: left; }")?;
@@ -1928,22 +1880,16 @@ impl Application for Notes {
         self.refresh_status()
     }
 
-    fn ime_state(&self) -> Option<TextInputState> {
+    fn editor_ime_cursor(&self) -> Option<Rect> {
         if self.view.page != Page::Editor || !self.view.focused {
             return None;
         }
         let tab = self.current()?;
-        Some(TextInputState {
-            purpose: TextPurpose::Multiline,
-            id: EDITOR,
-            text: tab.doc.text.clone(),
-            cursor: tab.doc.cursor,
-            anchor: tab.doc.anchor,
-            cursor_rectangle: self
-                .view
+        Some(
+            self.view
                 .metrics
                 .caret(&tab.doc, self.settings.tab_width as usize),
-        })
+        )
     }
     fn clipboard_error(&mut self, error: &dyn std::error::Error) {
         self.view.message = Some(format!("Clipboard: {error}"));

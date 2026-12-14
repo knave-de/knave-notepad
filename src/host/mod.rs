@@ -62,7 +62,7 @@ pub trait Application {
     fn resize(&mut self, _size: [f32; 2]) -> AppResult {
         Ok(())
     }
-    fn ime_state(&self) -> Option<TextInputState> {
+    fn editor_ime_cursor(&self) -> Option<knave_ui::Rect> {
         None
     }
     fn close_requested(&mut self) -> AppResult<bool> {
@@ -490,12 +490,6 @@ impl Gpu {
 fn scale_list(list: &mut knave_ui::DisplayList, scale: f32) {
     let scaling = Transform2D::scale(scale, scale);
     for command in &mut list.commands {
-        if matches!(
-            command,
-            DisplayCommand::BeginOpacity { .. } | DisplayCommand::EndOpacity
-        ) {
-            continue;
-        }
         let (transform, clip) = match command {
             DisplayCommand::Shape {
                 transform, clip, ..
@@ -509,7 +503,7 @@ fn scale_list(list: &mut knave_ui::DisplayList, scale: f32) {
             | DisplayCommand::RichText {
                 transform, clip, ..
             } => (transform, clip),
-            DisplayCommand::BeginOpacity { .. } | DisplayCommand::EndOpacity => unreachable!(),
+            _ => continue,
         };
         *transform = scaling.compose(*transform);
         *clip = clip.map(|rect| scaling.transform_rect_bounds(rect));
@@ -766,16 +760,19 @@ impl<A: Application> Host<A> {
         let cursor = scene.cursor();
         gpu.window.set_cursor_visible(cursor != CursorShape::Hidden);
         gpu.window.set_cursor(cursor_icon(cursor));
-        let state = scene.text_input_state().or_else(|| self.app.ime_state());
-        gpu.window.set_ime_allowed(state.is_some());
-        if let Some(state) = state {
+        let state = scene.text_input_state();
+        let purpose = state.as_ref().map(|state| state.purpose);
+        let cursor_area = state
+            .map(|state| state.cursor_rectangle)
+            .or_else(|| self.app.editor_ime_cursor());
+        gpu.window.set_ime_allowed(cursor_area.is_some());
+        if let Some(r) = cursor_area {
             gpu.window
-                .set_ime_purpose(if state.purpose == TextPurpose::Password {
+                .set_ime_purpose(if purpose == Some(TextPurpose::Password) {
                     winit::window::ImePurpose::Password
                 } else {
                     winit::window::ImePurpose::Normal
                 });
-            let r = state.cursor_rectangle;
             gpu.window.set_ime_cursor_area(
                 LogicalPosition::new(r.x, r.y),
                 LogicalSize::new(r.width, r.height),
@@ -1111,22 +1108,23 @@ fn translate_key(key: &NativeKey) -> Key {
             NamedKey::F10 => Key::F10,
             _ => Key::Other,
         },
-        NativeKey::Character(text) => match text.to_lowercase().as_str() {
-            " " => Key::Space,
-            "a" => Key::A,
-            "c" => Key::C,
-            "x" => Key::X,
-            "v" => Key::V,
-            "q" => Key::Q,
-            "k" => Key::K,
-            _ => Key::Other,
-        },
+        NativeKey::Character(text) => {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(' '), None) => Key::Space,
+                (Some(c), None)
+                    if matches!(c.to_ascii_lowercase(), 'a' | 'c' | 'x' | 'v' | 'q' | 'k') =>
+                {
+                    Key::char(c)
+                }
+                _ => Key::Other,
+            }
+        }
         _ => Key::Other,
     }
 }
 fn cursor_icon(cursor: CursorShape) -> CursorIcon {
     match cursor {
-        CursorShape::Default | CursorShape::Hidden => CursorIcon::Default,
         CursorShape::Pointer => CursorIcon::Pointer,
         CursorShape::Text => CursorIcon::Text,
         CursorShape::EwResize => CursorIcon::EwResize,
@@ -1140,6 +1138,7 @@ fn cursor_icon(cursor: CursorShape) -> CursorIcon {
         CursorShape::Crosshair => CursorIcon::Crosshair,
         CursorShape::Wait => CursorIcon::Wait,
         CursorShape::Progress => CursorIcon::Progress,
+        _ => CursorIcon::Default,
     }
 }
 
@@ -1226,14 +1225,10 @@ mod tests {
         }
         let mut scene = Scene::new(
             Element::new(0, Widget::Scroll)
-                .layout(Layout {
-                    height: Length::Fill,
-                    ..Default::default()
-                })
-                .children(vec![Element::new(1, Widget::Panel).layout(Layout {
-                    height: Length::Px(300.0),
-                    ..Default::default()
-                })]),
+                .layout(Layout::new().height(Length::Fill))
+                .children(vec![
+                    Element::new(1, Widget::Panel).layout(Layout::new().height(Length::Px(300.0))),
+                ]),
         )
         .unwrap();
         scene.layout([200.0, 100.0], &mut NoText);
@@ -1254,7 +1249,10 @@ mod tests {
 
     #[test]
     fn logical_keys_preserve_shifted_clipboard_shortcuts_and_space() {
-        assert_eq!(translate_key(&NativeKey::Character("C".into())), Key::C);
+        assert_eq!(
+            translate_key(&NativeKey::Character("C".into())),
+            Key::Character('c')
+        );
         assert_eq!(translate_key(&NativeKey::Character(" ".into())), Key::Space);
         assert_eq!(
             translate_key(&NativeKey::Named(NamedKey::ArrowLeft)),

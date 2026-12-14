@@ -140,8 +140,8 @@ impl DesktopWatcher {
                     )?;
                     // Subscribe before reading to avoid losing a change during startup.
                     let signals = settings.receive_signal("SettingChanged")?;
-                    let value: zbus::zvariant::OwnedValue =
-                        settings.call("ReadOne", &("org.freedesktop.appearance", "color-scheme"))?;
+                    let value: zbus::zvariant::OwnedValue = settings
+                        .call("ReadOne", &("org.freedesktop.appearance", "color-scheme"))?;
                     Ok((connection, signals, portal_scheme(value)))
                 })();
                 let Ok((_connection, signals, initial)) = result else {
@@ -149,7 +149,9 @@ impl DesktopWatcher {
                     return;
                 };
                 *shared.lock().unwrap() = initial;
-                if !wake() { return; }
+                if !wake() {
+                    return;
+                }
                 for message in signals {
                     let Ok((namespace, key, value)) =
                         message
@@ -177,26 +179,38 @@ impl DesktopWatcher {
         connection: zbus::blocking::Connection,
         wake: impl Fn() -> bool + Send + 'static,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let settings = zbus::blocking::Proxy::new(&connection,
-            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.Settings")?;
+        let settings = zbus::blocking::Proxy::new(
+            &connection,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+        )?;
         let signals = settings.receive_signal("SettingChanged")?;
-        let value: zbus::zvariant::OwnedValue = settings.call("ReadOne",
-            &("org.freedesktop.appearance", "color-scheme"))?;
+        let value: zbus::zvariant::OwnedValue =
+            settings.call("ReadOne", &("org.freedesktop.appearance", "color-scheme"))?;
         let scheme = Arc::new(std::sync::Mutex::new(portal_scheme(value)));
         let shared = scheme.clone();
         let thread = std::thread::spawn(move || {
             for message in signals {
-                if let Ok((namespace, key, value)) = message.body()
-                    .deserialize::<(String, String, zbus::zvariant::OwnedValue)>()
-                    && namespace == "org.freedesktop.appearance" && key == "color-scheme" {
+                if let Ok((namespace, key, value)) =
+                    message
+                        .body()
+                        .deserialize::<(String, String, zbus::zvariant::OwnedValue)>()
+                    && namespace == "org.freedesktop.appearance"
+                    && key == "color-scheme"
+                {
                     *shared.lock().unwrap() = portal_scheme(value);
-                    if !wake() { break; }
+                    if !wake() {
+                        break;
+                    }
                 }
             }
         });
         let _ = connection;
-        Ok(Self { thread: Some(thread), scheme })
+        Ok(Self {
+            thread: Some(thread),
+            scheme,
+        })
     }
 }
 #[cfg(target_os = "linux")]
