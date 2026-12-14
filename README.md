@@ -12,8 +12,7 @@ Windows displaying the same document share its text and edit history.
 ## Run and install
 
 Requires Rust edition 2024, Linux with Wayland or X11, a working wgpu adapter,
-and the companion `knave-ui` checkout at `../knave-ui`. File pickers use the
-desktop's XDG portal.
+and access to crates.io for dependencies. File pickers use the desktop's XDG portal.
 
 ```sh
 cargo run --locked
