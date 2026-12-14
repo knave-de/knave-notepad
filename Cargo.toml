@@ -7,8 +7,8 @@ description = "Notes — an autosaving, tabbed notebook for Knave"
 repository = "https://github.com/knave-de/knave-notepad"
 
 [dependencies]
-knave-ui = { git = "https://github.com/knave-de/knave-ui.git", rev = "c387e1da864a193d440208aa6d63f817194778c2" }
-knave-renderer = { git = "https://github.com/knave-de/knave-ui.git", rev = "c387e1da864a193d440208aa6d63f817194778c2" }
+knave-ui = { git = "https://github.com/knave-de/knave-ui.git", rev = "73f070d61f067ce7f3dcc136b0ad7dd1975378ff" }
+knave-renderer = { git = "https://github.com/knave-de/knave-ui.git", rev = "73f070d61f067ce7f3dcc136b0ad7dd1975378ff" }
 wgpu = "30.0.1"
 pollster = "1.0.1"
 winit = "0.30.13"
