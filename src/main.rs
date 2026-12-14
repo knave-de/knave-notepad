@@ -9,13 +9,43 @@ mod recovery;
 mod store;
 mod vim;
 
+pub const DISPLAY_VERSION: &str = env!("KNAVE_DISPLAY_VERSION");
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CliAction {
+    OpenFiles,
+    PrintVersion,
+    PrintHelp,
+}
+
+fn classify_args(args: &[std::ffi::OsString]) -> CliAction {
+    match args {
+        [only] if only == "--version" || only == "-V" => CliAction::PrintVersion,
+        [only] if only == "--help" || only == "-h" => CliAction::PrintHelp,
+        _ => CliAction::OpenFiles,
+    }
+}
+
 pub use host::AppResult;
 fn main() -> AppResult {
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    match classify_args(&raw_args) {
+        CliAction::PrintVersion => {
+            println!("knave-notepad {DISPLAY_VERSION}");
+            return Ok(());
+        }
+        CliAction::PrintHelp => {
+            println!("usage: knave-notepad [--version] [--help] [--] [FILE...]");
+            return Ok(());
+        }
+        CliAction::OpenFiles => {}
+    }
+
     let dirs = directories::BaseDirs::new().ok_or("Could not find the user's home directory")?;
     let data = dirs.data_dir().join("knave-notepad");
     let config = dirs.config_dir().join("knave-notepad");
     let socket = ipc::socket_path(&data);
-    let mut arguments = std::env::args_os().skip(1).peekable();
+    let mut arguments = raw_args.into_iter().peekable();
     if arguments.peek().is_some_and(|argument| argument == "--") {
         arguments.next();
     }
@@ -40,4 +70,35 @@ fn main() -> AppResult {
         .join("knave-notepad");
     notepad.set_recovery(recovery::Recovery::new(&state)?)?;
     host::run("Notes", [1000.0, 720.0], notepad, server)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn cli_version_and_help_do_not_break_file_opening() {
+        assert_eq!(classify_args(&[]), CliAction::OpenFiles);
+        assert_eq!(
+            classify_args(&[OsString::from("--version")]),
+            CliAction::PrintVersion
+        );
+        assert_eq!(
+            classify_args(&[OsString::from("-V")]),
+            CliAction::PrintVersion
+        );
+        assert_eq!(
+            classify_args(&[OsString::from("--help")]),
+            CliAction::PrintHelp
+        );
+        assert_eq!(
+            classify_args(&[OsString::from("--"), OsString::from("--version")]),
+            CliAction::OpenFiles
+        );
+        assert_eq!(
+            classify_args(&[OsString::from("notes.md")]),
+            CliAction::OpenFiles
+        );
+    }
 }
