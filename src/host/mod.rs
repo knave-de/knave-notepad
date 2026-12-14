@@ -250,10 +250,13 @@ struct Gpu {
 }
 impl Gpu {
     fn new(window: Arc<Window>) -> AppResult<Self> {
-        let instance = wgpu::Instance::default();
-        let surface = instance.create_surface(window.clone())?;
-        let adapter =
-            pollster::block_on(knave_renderer::select_adapter(&instance, Some(&surface)))?;
+        let knave_renderer::WindowGpu {
+            instance,
+            surface,
+            adapter,
+            device,
+            queue,
+        } = pollster::block_on(knave_renderer::window_gpu(window.clone()))?;
         let supports_surface_view_formats = adapter
             .get_downlevel_capabilities()
             .flags
@@ -263,7 +266,6 @@ impl Gpu {
             "knave-app: GPU adapter {} ({:?}, {})",
             info.name, info.backend, info.driver
         );
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
