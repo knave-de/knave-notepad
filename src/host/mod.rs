@@ -4,6 +4,7 @@ use crate::ipc;
 //
 // Clipboard requests use the system clipboard; actions also reach the application.
 mod clipboard;
+mod config_theme;
 mod theme;
 
 use std::{error::Error, sync::Arc};
@@ -99,14 +100,18 @@ pub trait Application {
     }
 }
 
-/// Run one window following the desktop theme preference.
+/// Run one window following Knave's configured theme.
+///
+/// The theme is read from canonical layered configuration rather than the
+/// settings portal, which may be absent (for example in nested sessions).
 pub fn run(
     title: &str,
     size: [f64; 2],
     app: impl Application + 'static,
     server: ipc::Server,
 ) -> AppResult {
-    run_inner(title, size, app, None, true, Some(server))
+    let provider: Arc<dyn ThemeProvider> = Arc::new(config_theme::KnaveConfigTheme);
+    run_inner(title, size, app, Some(provider), false, Some(server))
 }
 
 /// Run one window with a caller-supplied theme and optional live file updates.

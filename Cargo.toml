@@ -9,6 +9,8 @@ repository = "https://github.com/knave-de/knave-notepad"
 [dependencies]
 knave-ui = "0.0.2"
 knave-renderer = "0.0.2"
+# Canonical layered Knave configuration; theme follows the desktop directly.
+knave-config = { git = "https://github.com/knave-de/knave.git", rev = "8d9533b65f6eda30e7070d7d4c0ed91a3bb04068" }
 wgpu = "30.0.1"
 pollster = "1.0.1"
 winit = "0.30.13"

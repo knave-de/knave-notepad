@@ -466,6 +466,30 @@ fn custom_surfaces_follow_theme_and_keep_user_colors_after_rebuild() {
 }
 
 #[test]
+fn switched_windows_adopt_the_active_theme_policy_and_css() {
+    use knave_ui::toolkit::{Chroma, Contrast, ThemePolicy};
+    let (_dir, mut app) = app();
+    let policy = ThemePolicy::new(Theme::Light, Contrast::High, Chroma::Monochrome);
+    let css = ":root { --accent: #654321; }";
+    app.view
+        .scene
+        .set_theme_policy_stylesheets(policy, "", css)
+        .unwrap();
+    app.switch_window(1).unwrap();
+    assert_eq!(app.view.scene.theme_policy(), policy);
+    assert_eq!(app.view.scene.user_theme_stylesheet(), css);
+    // A theme reload while window 1 is active must reach window 0 on return.
+    let reloaded = ThemePolicy::new(Theme::Dark, Contrast::Standard, Chroma::FullColor);
+    app.view
+        .scene
+        .set_theme_policy_stylesheets(reloaded, "", "")
+        .unwrap();
+    app.switch_window(0).unwrap();
+    assert_eq!(app.view.scene.theme_policy(), reloaded);
+    assert_eq!(app.view.scene.user_theme_stylesheet(), "");
+}
+
+#[test]
 fn library_menu_renames_and_deletes_the_selected_note() {
     let (dir, mut app) = app();
     app.create().unwrap();
