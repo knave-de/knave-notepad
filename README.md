@@ -32,6 +32,20 @@ another prefix. The installer builds the release binary and installs the desktop
 entry plus the scalable Notes icon. User installation uses `XDG_DATA_HOME` and
 `XDG_BIN_HOME` when set, otherwise `~/.local/share` and `~/.local/bin`.
 
+### Release tarball
+
+`knave-notepad-<tag>-linux-x86_64.tar.gz` ships a prebuilt `install.sh` and a
+`BUILDINFO` file (`scripts/package-release.sh <tag>` builds both). Run
+`./install.sh [--user | --system] [--uninstall]`; `--user` is the default and
+nothing prompts except `sudo` for `--system` when needed. `--uninstall` removes
+exactly the files an install of that mode writes and needs only `install.sh`
+and `BUILDINFO`. Unknown flags exit with status 2.
+
+`BUILDINFO` holds `key=value` lines in this order: `name`, `version`, `tag`,
+`commit`, `knave_core` (the knave-de/knave tag or rev every `knave-*` git crate
+resolves to, or `none`), `knave_ui`, `target`, `distro`, `distro_version`.
+`scripts/check-release-package.sh` smoke-tests packaging, install and uninstall.
+
 ## Editing
 
 - **New note** opens an empty managed draft. The first nonempty line becomes its
