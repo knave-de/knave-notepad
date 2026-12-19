@@ -15,6 +15,11 @@ writes the PNG, and removes the request file. No capture runs unless explicitly
 configured. This is useful when Xvfb cannot capture Vulkan presentation through
 XGetImage. Release builds do not enable capture.
 
-Desktop theme startup detection and live Settings portal subscriptions follow
-upstream knave-app. Updates invoke `theme_policy_changed` and `refresh_theme`,
-then redraw; custom painting resolves scene colors on each frame.
+`run` follows Knave's effective theme from canonical layered configuration
+(`~/.config/knave/config.toml` over the system layers): `system` and `dark`
+select dark, and contrast, chroma and the named theme's `light.css`/`dark.css`
+under `$XDG_DATA_HOME/knave/themes` follow `[appearance.theme]`. Both config
+layers and both CSS variants are watched with inotify, so edits apply live
+without the Settings portal. Updates invoke `theme_policy_changed` and
+`refresh_theme`, then redraw; custom painting resolves scene colors on each
+frame, and other windows adopt the active policy when focused.

@@ -348,13 +348,16 @@ impl Notes {
         }
         let mut next = match self.windows.remove(&id) {
             Some(view) => view,
-            None => {
-                let mut view = WindowView::new()?;
-                view.scene
-                    .set_theme(self.view.scene.theme_policy().scheme)?;
-                view
-            }
+            None => WindowView::new()?,
         };
+        // Theme updates reach only the active scene; carry the full policy and
+        // theme CSS so every window matches the configured desktop theme.
+        let policy = self.view.scene.theme_policy();
+        let theme_css = self.view.scene.user_theme_stylesheet();
+        if next.scene.theme_policy() != policy || next.scene.user_theme_stylesheet() != theme_css {
+            next.scene
+                .set_theme_policy_stylesheets(policy, "", theme_css)?;
+        }
         let positions = self
             .book
             .tabs
