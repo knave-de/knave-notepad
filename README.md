@@ -1,5 +1,7 @@
 # Notes
 
+![Notes library and editor](docs/images/notes.png)
+
 **knave-notepad** is a plain-text document editor built with
 [Knave UI](https://github.com/knave-de/knave-ui). Its package and binary are
 `knave-notepad`; its window and desktop launcher are named **Notes**.
@@ -18,7 +20,6 @@ desktop's XDG portal.
 ```sh
 cargo run --locked
 cargo run --locked -- ./README.md /absolute/path/config.toml
-scripts/install.sh --user
 ```
 
 Opening the launcher shows the Library. File arguments open directly in an
@@ -26,11 +27,7 @@ editor. When Notes is running, a CLI or file-manager invocation sends its paths
 to the primary process and opens a new window. Relative paths resolve in the
 invoking shell. A new path is created on its first successful Save.
 
-Use `scripts/install.sh --system` to state the system-wide choice explicitly.
-System installation needs write access to `/usr/local`; set `PREFIX` to choose
-another prefix. The installer builds the release binary and installs the desktop
-entry plus the scalable Notes icon. User installation uses `XDG_DATA_HOME` and
-`XDG_BIN_HOME` when set, otherwise `~/.local/share` and `~/.local/bin`.
+Install Knave and its companion apps with the [desktop installation guide](https://knave-de.github.io/introduction/getting-started/), or install components manually from their release archives.
 
 ### Release tarball
 
