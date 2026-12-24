@@ -7,8 +7,8 @@ description = "Notes — an autosaving, tabbed notebook for Knave"
 repository = "https://github.com/knave-de/knave-notepad"
 
 [dependencies]
-knave-ui = "0.0.3"
-knave-renderer = "0.0.3"
+knave-ui = "0.0.4"
+knave-renderer = "0.0.4"
 # Canonical layered Knave configuration; theme follows the desktop directly.
 knave-config = { git = "https://github.com/knave-de/knave.git", tag = "v0.0.1" }
 wgpu = "30.0.1"
