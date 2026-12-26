@@ -1613,8 +1613,8 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "knave-config"
-version = "0.0.1"
-source = "git+https://github.com/knave-de/knave.git?tag=v0.0.1#e9d14792d28625642e80e5d6594afa3755fe8d53"
+version = "0.0.2"
+source = "git+https://github.com/knave-de/knave.git?tag=v0.0.2#c43dbdb441ecf9ef3c4cb4943bfc0ce6544e06ac"
 dependencies = [
  "regex",
  "serde",
@@ -1625,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "knave-notepad"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "arboard",
  "blake3",

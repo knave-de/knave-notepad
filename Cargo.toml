@@ -1,6 +1,6 @@
 [package]
 name = "knave-notepad"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 license = "MIT"
 description = "Notes — an autosaving, tabbed notebook for Knave"
@@ -10,7 +10,7 @@ repository = "https://github.com/knave-de/knave-notepad"
 knave-ui = "0.0.4"
 knave-renderer = "0.0.4"
 # Canonical layered Knave configuration; theme follows the desktop directly.
-knave-config = { git = "https://github.com/knave-de/knave.git", tag = "v0.0.1" }
+knave-config = { git = "https://github.com/knave-de/knave.git", tag = "v0.0.2" }
 wgpu = "30.0.1"
 pollster = "1.0.1"
 winit = "0.30.13"
