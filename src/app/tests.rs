@@ -1144,5 +1144,38 @@ fn switching_between_unchanged_windows_does_not_redraw_them() {
     assert!(app.view.scene.needs_frame());
 }
 
+#[test]
+fn code_files_are_drawn_with_colors_once_they_are_ready() {
+    use crate::highlight::{Role, Span};
+    let (dir, mut app) = app();
+    let path = dir.path().join("a.rs");
+    std::fs::write(&path, "\tlet é = 1;\nx\n").unwrap();
+    app.open_file(&path).unwrap();
+    assert!(rich_lines(&draw(&mut app)).is_empty());
+    app.current_mut().unwrap().colors.spans = vec![Span {
+        range: 1..4,
+        role: Role::Keyword,
+    }];
+    // Only colored lines need spans, and tabs keep their width.
+    assert_eq!(rich_lines(&draw(&mut app)), ["    let é = 1;"]);
+    // Text in front of the color pushes it along.
+    app.current_mut().unwrap().doc.place(0, false);
+    app.insert_text("ab").unwrap();
+    draw(&mut app);
+    assert_eq!(app.current().unwrap().colors.spans[0].range, 3..6);
+}
+
+#[test]
+fn downloading_colors_is_a_setting_and_shows_in_the_status_bar() {
+    let (_dir, mut app) = app();
+    assert!(app.settings.download_grammars);
+    app.on_action(Action::Toggled(ElementId(64), false))
+        .unwrap();
+    assert!(!app.settings.download_grammars);
+    app.create().unwrap();
+    app.downloading = vec!["Rust", "Go"];
+    assert!(app.status().contains("Downloading colors for Rust, Go…"));
+}
+
 #[path = "render_tests.rs"]
 mod render_tests;

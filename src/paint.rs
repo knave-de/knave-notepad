@@ -1,11 +1,12 @@
 //! Application surfaces use Knave UI display commands and the renderer's font metrics.
 use crate::{
     editor::{Document, cells},
+    highlight::{self, Role, Span},
     store::Settings,
 };
 use knave_ui::toolkit::TextMeasurer;
 use knave_ui::{
-    Color, DisplayCommand, Rect, ShapePaint, TextAlign, TextStyle, TextWrap, Transform2D,
+    Color, DisplayCommand, Rect, ShapePaint, TextAlign, TextSpan, TextStyle, TextWrap, Transform2D,
 };
 use unicode_segmentation::UnicodeSegmentation;
 /// Colors resolved from the scene, including desktop and user overrides.
@@ -21,6 +22,8 @@ pub struct Palette {
     /// Background of code and table headers.
     pub code: Color,
     pub border: Color,
+    /// Colors for code, in the order of `Role`.
+    pub syntax: [Color; 7],
 }
 impl Palette {
     pub fn from_scene(scene: &knave_ui::toolkit::Scene) -> Self {
@@ -58,7 +61,21 @@ impl Palette {
             border: scene
                 .theme_color("--border-strong")
                 .unwrap_or_else(|| role(90002)),
+            // Knave's own roles keep code readable in every theme.
+            syntax: [
+                "--tertiary",
+                "--primary",
+                "--secondary",
+                "--success",
+                "--warning",
+                "--text-secondary",
+                "--danger",
+            ]
+            .map(|name| scene.theme_color(name).unwrap_or(style.text.color)),
         }
+    }
+    pub fn syntax(&self, role: Role) -> Color {
+        self.syntax[role as usize]
     }
 }
 pub fn rect(list: &mut Vec<DisplayCommand>, bounds: Rect, color: Color, clip: Rect) {
@@ -264,10 +281,12 @@ impl Metrics {
         doc.byte_at_column(row.min(doc.lines() - 1), col, width)
     }
 }
+#[allow(clippy::too_many_arguments)]
 pub fn document(
     list: &mut Vec<DisplayCommand>,
     measure: &mut dyn TextMeasurer,
     doc: &mut Document,
+    colors: &[Span],
     settings: &Settings,
     area: Rect,
     state: (bool, bool, &str),
@@ -358,7 +377,8 @@ pub fn document(
         }
         let start = doc.start(row);
         let mut col = 0;
-        let mut displayed = String::new();
+        let mut displayed: Vec<(String, Option<Role>)> = Vec::new();
+        let mut colors = highlight::within(colors, &(start..doc.end(row)));
         let mut draw_col = 0;
         let mut begun = false;
         for (byte, g) in doc.line(row).grapheme_indices(true) {
@@ -372,10 +392,24 @@ pub fn document(
                     draw_col = col;
                     begun = true;
                 }
+                while colors
+                    .first()
+                    .is_some_and(|span| span.range.end <= start + byte)
+                {
+                    colors = &colors[1..];
+                }
+                let role = colors
+                    .first()
+                    .filter(|span| span.range.start <= start + byte)
+                    .map(|span| span.role);
+                if displayed.last().is_none_or(|(_, last)| *last != role) {
+                    displayed.push((String::new(), role));
+                }
+                let run = &mut displayed.last_mut().unwrap().0;
                 if g == "\t" {
-                    displayed.push_str(&" ".repeat(count));
+                    run.push_str(&" ".repeat(count));
                 } else {
-                    displayed.push_str(g);
+                    run.push_str(g);
                 }
                 if start + byte < selection.end && start + byte + g.len() > selection.start {
                     rect(
@@ -426,18 +460,30 @@ pub fn document(
                 content,
             );
         }
-        text(
-            list,
-            Rect::new(
-                content.x + 8.0 + (draw_col as f32 - scroll_col as f32) * cell,
-                y,
-                (metrics.cols + 5) as f32 * cell,
-                line,
-            ),
-            displayed,
-            ts.clone(),
-            content,
+        let bounds = Rect::new(
+            content.x + 8.0 + (draw_col as f32 - scroll_col as f32) * cell,
+            y,
+            (metrics.cols + 5) as f32 * cell,
+            line,
         );
+        if displayed.iter().any(|(_, role)| role.is_some()) {
+            let spans = displayed.into_iter().map(|(text, role)| TextSpan {
+                text,
+                color: role.map(|role| palette.syntax(role)),
+                weight: ts.weight,
+                ..Default::default()
+            });
+            list.push(DisplayCommand::RichText {
+                bounds,
+                spans: spans.collect(),
+                style: ts.clone(),
+                transform: Transform2D::IDENTITY,
+                clip: Some(content),
+            });
+        } else {
+            let displayed: String = displayed.into_iter().map(|(text, _)| text).collect();
+            text(list, bounds, displayed, ts.clone(), content);
+        }
     }
     if focused {
         let caret = metrics.caret(doc, width);

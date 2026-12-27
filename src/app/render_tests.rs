@@ -107,14 +107,30 @@ impl Gpu {
     }
 }
 
+fn wait_for_colors(app: &mut Notes) {
+    let start = Instant::now();
+    while app.current().unwrap().colors.spans.is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "{}",
+            app.status()
+        );
+        app.receive_colors().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
-#[ignore = "requires a wgpu adapter"]
+#[ignore = "requires a wgpu adapter and a network"]
 fn real_fonts_draw_and_position_the_sample() {
     let mut gpu = Gpu::new();
-    let (_dir, mut app) = app();
+    let (dir, mut app) = app();
     app.create().unwrap();
     app.insert_text(include_str!("sample.md")).unwrap();
     app.settings.word_wrap = true;
+    // Downloads the Rust grammar.
+    app.set_grammars(dir.path().join("grammars"));
+    app.start_highlighter(|| {});
     let text = app.current().unwrap().doc.text.clone();
     let show = |app: &mut Notes, cursor: usize| {
         let doc = &mut app.current_mut().unwrap().doc;
@@ -125,6 +141,8 @@ fn real_fonts_draw_and_position_the_sample() {
 
     show(&mut app, text.len());
     gpu.frame(&mut app, [1000, 1260], "rendered.png");
+    wait_for_colors(&mut app);
+    gpu.frame(&mut app, [1000, 1260], "colored.png");
     show(&mut app, text.find("bold").unwrap());
     gpu.frame(&mut app, [560, 900], "narrow.png");
     app.view.scene.set_theme(Theme::Light).unwrap();
@@ -147,6 +165,20 @@ fn real_fonts_draw_and_position_the_sample() {
     show(&mut app, text.find("println").unwrap());
     gpu.frame(&mut app, [760, 1100], "unwrapped.png");
     app.settings.word_wrap = true;
+
+    let path = dir.path().join("example.rs");
+    let code = "//! Example\nuse std::fs;\n\n#[derive(Debug)]\nstruct Point {\n    x: f32,\n}\n\nimpl Point {\n    /// Move it.\n    fn shift(&mut self, by: f32) -> bool {\n\t\tself.x += by * 2.0;\n        println!(\"moved {}\\n\", self.x);\n        self.x > LIMIT\n    }\n}\nconst LIMIT: f32 = 10.0;\n";
+    std::fs::write(&path, code).unwrap();
+    let note = app.view.active.clone().unwrap();
+    app.open_file(&path).unwrap();
+    gpu.frame(&mut app, [760, 560], "code-plain.png");
+    wait_for_colors(&mut app);
+    gpu.frame(&mut app, [760, 560], "code.png");
+    app.view.scene.set_theme(Theme::Light).unwrap();
+    gpu.frame(&mut app, [760, 560], "code-light.png");
+    app.view.scene.set_theme(Theme::Dark).unwrap();
+    app.open(note).unwrap();
+    gpu.frame(&mut app, [1000, 1260], "back.png");
 
     // Clicking where the cursor is drawn puts it back in the same place.
     for (byte, _) in text.char_indices() {

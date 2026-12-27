@@ -48,6 +48,11 @@ impl Application for Notes {
         {
             self.incoming = Some(server.receive(move || host.wake())?);
         }
+        if let Some(host) = ctx.wake_handle() {
+            self.start_highlighter(move || {
+                host.wake();
+            });
+        }
         for path in self.opening.remove(&ctx.window().0).unwrap_or_default() {
             self.open_cli_file(&path)?;
         }
@@ -83,6 +88,9 @@ impl Application for Notes {
                 self.opening.insert(ctx.open_window().0, paths);
             }
         }
+        if self.receive_colors()? {
+            ctx.request_redraw_all();
+        }
         let now = Instant::now();
         if self.next_checkpoint().is_some_and(|due| due <= now)
             && let Err(error) = self.checkpoint(now)
@@ -98,7 +106,7 @@ impl Application for Notes {
         text: &mut dyn TextMeasurer,
         _ctx: &mut AppContext<'_>,
     ) -> AppResult {
-        self.layout_markdown(text);
+        self.layout_document(text);
         Ok(())
     }
 

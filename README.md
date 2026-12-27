@@ -71,6 +71,30 @@ you typed.
 
 Other files open as plain text. `src/filetype.rs` maps filenames to document types.
 
+## Code colors
+
+Source files and fenced code blocks that name a language are colored with
+[Tree-sitter](https://tree-sitter.github.io/). Text appears at once, and its colors
+follow when a background thread has worked them out.
+
+- Supported: Bash, C, C#, C++, CSS, diff, Go, HTML, Java, JavaScript, JSON, Lua,
+  Makefile, PHP, Python, Ruby, Rust, TOML, TypeScript, TSX, XML, YAML, and Zig.
+- Grammars are not shipped with Notes. The first time a language appears, Notes
+  downloads its official WebAssembly grammar and color queries from GitHub, checks them
+  against checksums built into Notes, and keeps them in
+  `$XDG_CACHE_HOME/knave-notepad/grammars`. The status bar says so meanwhile.
+- Turn off **Download syntax colors for new languages** in Settings to stay offline.
+  Languages already downloaded keep their colors.
+- Colors come from the Knave theme. `src/paint.rs` maps them in one place.
+- Code over 1 MiB stays plain. Scripts and styles inside HTML are not colored.
+
+`src/highlight/grammars.rs` lists each grammar with its version and checksums. After
+changing it, check every language with real downloads:
+
+```sh
+cargo test --locked -- --ignored every_grammar
+```
+
 ## Editing
 
 - **New note** opens an empty managed draft. The first nonempty line becomes its

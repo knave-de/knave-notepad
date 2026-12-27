@@ -5,7 +5,7 @@ use super::*;
 pub(super) const RENDER_LIMIT: usize = 1024 * 1024;
 
 impl Notes {
-    fn active_type(&self) -> FileType {
+    pub(super) fn active_type(&self) -> FileType {
         match self.view.active.as_ref() {
             Some(id) => self
                 .files
@@ -17,7 +17,7 @@ impl Notes {
 
     /// Whether the active document can be shown as rendered markdown.
     pub(super) fn renderable(&self) -> bool {
-        self.active_type() != FileType::Plain
+        matches!(self.active_type(), FileType::Markdown | FileType::Mdx)
     }
 
     /// Whether the active document is shown as rendered markdown.
@@ -79,6 +79,7 @@ impl Notes {
             mdx,
             area,
             settings: &self.settings,
+            colors: &tab.colors.spans,
             palette,
             frozen: self.view.dragging,
         };
