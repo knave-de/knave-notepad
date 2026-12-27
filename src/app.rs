@@ -2,14 +2,17 @@ use crate::{
     AppResult,
     editor::{Document, columns},
     file_document::{FileDocument, SaveError},
+    filetype::FileType,
     host::Application,
     library_preview::{Preview, Previews},
+    live::{Env, LiveView},
     paint::{self, Metrics},
     recovery::{Recovery, Snapshot},
     store::{LibraryFile, Note, Notebook, Settings, Storage, now},
     vim::VimEditor,
 };
 mod files;
+mod markdown;
 mod window;
 
 use crossterm::event::{KeyCode, KeyModifiers as ModalModifiers};
@@ -33,6 +36,8 @@ const REPLACE: ElementId = ElementId(71);
 const PAGE_SIZE: usize = 60;
 const LIBRARY_TAB_WIDTH: f32 = 112.0;
 const DOCUMENT_TAB_BASE: u64 = 200_000;
+/// Pixels scrolled per pointer event while selecting past the edge of a rendered note.
+const AUTOSCROLL: f32 = 24.0;
 #[derive(Clone, Copy, Default, PartialEq)]
 enum OverviewSort {
     #[default]
@@ -49,6 +54,17 @@ enum Page {
 struct Tab {
     doc: Document,
     vim: Option<VimEditor>,
+    /// Overrides whether markdown is rendered; `None` follows the document.
+    rendered: Option<bool>,
+}
+impl Tab {
+    fn new(doc: Document, vim: Option<VimEditor>) -> Self {
+        Self {
+            doc,
+            vim,
+            rendered: None,
+        }
+    }
 }
 #[derive(Clone)]
 struct TabHit {
@@ -452,6 +468,11 @@ impl Notes {
             } else {
                 "Tabs"
             };
+            let large = if self.oversized() {
+                "    Plain text: large file"
+            } else {
+                ""
+            };
             let path = file
                 .map(|file| format!("    {}", file.path.display()))
                 .unwrap_or_default();
@@ -461,7 +482,7 @@ impl Notes {
                 format!(" · {} selected", doc.selected().chars().count())
             };
             format!(
-                "{}    UTF-8 · {}    {indent}: {}    Ln {}, Col {}{selected}    {mode}{path}",
+                "{}    UTF-8 · {}    {indent}: {}    Ln {}, Col {}{selected}    {mode}{large}{path}",
                 if let Some(file) = file {
                     if file.dirty(&doc.text) {
                         "Modified"
@@ -507,7 +528,7 @@ impl Notes {
                 .settings
                 .vim
                 .then(|| VimEditor::with_store(&doc.text, 0, self.modal_store.clone()));
-            self.tabs.insert(id.into(), Tab { doc, vim });
+            self.tabs.insert(id.into(), Tab::new(doc, vim));
         }
         Ok(())
     }
@@ -626,7 +647,9 @@ impl Notes {
         }
         let metrics = self.view.metrics;
         let width = self.settings.tab_width as usize;
-        if let Some(tab) = self.current_mut() {
+        if self.rendered() {
+            self.view.live.follow();
+        } else if let Some(tab) = self.current_mut() {
             metrics.reveal(&mut tab.doc, width);
         }
         self.refresh_status()
@@ -634,16 +657,21 @@ impl Notes {
     fn sync_vim(&mut self, result: Result<(), String>) -> AppResult {
         self.view.message = result.err();
         let mut clipboard_copy = None;
+        let mut screen_motion = None;
         if let Some(tab) = self.current_mut()
             && let Some(vim) = &mut tab.vim
         {
             clipboard_copy = vim.take_clipboard_copy();
+            screen_motion = vim.take_screen_motion();
             let text = vim.text();
             let (cursor, anchor) = vim.positions();
             tab.doc.set_external(text, cursor, anchor);
         }
         if let Some(text) = clipboard_copy {
             self.view.effects.push(Action::Copy(text));
+        }
+        if let Some(rows) = screen_motion {
+            self.vim_screen_motion(rows);
         }
         self.changed()
     }
@@ -1041,6 +1069,16 @@ impl Notes {
                         "Export as File…"
                     },
                 ));
+                if self.renderable() {
+                    actions.push(MenuItem::option(
+                        3,
+                        if self.rendered() {
+                            "Show Markdown Source"
+                        } else {
+                            "Render Markdown"
+                        },
+                    ));
+                }
             }
             tools.push(overflow_menu(16, 91_016, "More actions", actions));
         }
@@ -1794,9 +1832,16 @@ impl Application for Notes {
         }
         Ok(())
     }
+    fn layout(&mut self, measure: &mut dyn TextMeasurer) {
+        self.layout_markdown(measure);
+    }
     fn paint(&mut self, list: &mut DisplayList, measure: &mut dyn TextMeasurer) {
         if self.view.page != Page::Settings {
             self.paint_tabs(list);
+        }
+        if self.layout_markdown(measure) {
+            self.paint_markdown(list);
+            return;
         }
         if self.view.page == Page::Editor
             && let Some(area) = self.view.scene.bounds(EDITOR)
@@ -1888,6 +1933,9 @@ impl Application for Notes {
             return None;
         }
         let tab = self.current()?;
+        if self.rendered() {
+            return self.view.live.caret(&tab.doc);
+        }
         Some(
             self.view
                 .metrics
@@ -2072,6 +2120,7 @@ impl Application for Notes {
                     self.export()?;
                 }
             }
+            Action::Selected(ElementId(16), 3) => self.toggle_rendered()?,
             Action::Selected(ElementId(56), selected) => {
                 self.view.overview_sort = match selected {
                     2 => OverviewSort::DateCreated,
@@ -2293,12 +2342,16 @@ impl Application for Notes {
                 self.focus_editor()?;
                 self.view.message = None;
                 self.view.preedit.clear();
-                if !self.settings.word_wrap && p[1] > area.y + area.height - 10.0 {
+                let rendered = self.rendered();
+                if !rendered && !self.settings.word_wrap && p[1] > area.y + area.height - 10.0 {
                     self.view.horizontal_drag = true;
                     return Ok(true);
                 }
                 if p[0] > area.x + area.width - 10.0 {
                     self.view.scroll_drag = true;
+                    return Ok(true);
+                }
+                if rendered && self.press_markdown(*p)? {
                     return Ok(true);
                 }
                 let clicks = self
@@ -2314,10 +2367,17 @@ impl Application for Notes {
                 let metrics = self.view.metrics;
                 let width = self.settings.tab_width as usize;
                 let extend = self.view.modifiers.shift_key();
-                self.view.gutter_drag = p[0] < area.x + metrics.gutter;
+                self.view.gutter_drag = !rendered && p[0] < area.x + metrics.gutter;
                 let gutter = self.view.gutter_drag;
+                // Syntax appearing after the first click can move text under the pointer.
+                let repeated = (rendered && clicks > 1).then_some(self.view.click_byte);
+                let live = self
+                    .current()
+                    .filter(|_| rendered)
+                    .map(|tab| repeated.unwrap_or_else(|| self.view.live.hit(&tab.doc, *p)));
+                self.view.click_byte = live.unwrap_or_default();
                 if let Some(tab) = self.current_mut() {
-                    let byte = metrics.hit(&tab.doc, *p, width);
+                    let byte = live.unwrap_or_else(|| metrics.hit(&tab.doc, *p, width));
                     if gutter || clicks == 3 {
                         let row = tab.doc.row_at(byte);
                         tab.doc.select_line(row);
@@ -2371,6 +2431,11 @@ impl Application for Notes {
                     }
                     return Ok(true);
                 }
+                if self.view.scroll_drag && self.rendered() {
+                    let area = self.view.scene.bounds(EDITOR).unwrap_or_default();
+                    self.scroll_markdown((p[1] - area.y) / area.height.max(1.0));
+                    return Ok(true);
+                }
                 if self.view.scroll_drag {
                     let metrics = self.view.metrics;
                     let width = self.settings.tab_width as usize;
@@ -2389,14 +2454,25 @@ impl Application for Notes {
                     let metrics = self.view.metrics;
                     let width = self.settings.tab_width as usize;
                     let gutter = self.view.gutter_drag;
+                    let live = self
+                        .current()
+                        .filter(|_| self.rendered())
+                        .map(|tab| self.view.live.hit(&tab.doc, *p));
+                    let area = self.view.scene.bounds(EDITOR).unwrap_or_default();
                     if let Some(tab) = self.current_mut() {
-                        if p[1] < metrics.area.y {
+                        if live.is_some() {
+                            if p[1] < area.y {
+                                tab.doc.scroll_y -= AUTOSCROLL;
+                            } else if p[1] > area.y + area.height {
+                                tab.doc.scroll_y += AUTOSCROLL;
+                            }
+                        } else if p[1] < metrics.area.y {
                             tab.doc.scroll_row = tab.doc.scroll_row.saturating_sub(1);
                         } else if p[1] > metrics.area.y + metrics.area.height {
                             tab.doc.scroll_row = (tab.doc.scroll_row + 1)
                                 .min(metrics.total_rows(&tab.doc, width).saturating_sub(1));
                         }
-                        let byte = metrics.hit(&tab.doc, *p, width);
+                        let byte = live.unwrap_or_else(|| metrics.hit(&tab.doc, *p, width));
                         let anchor = tab.doc.anchor;
                         if gutter {
                             let row = tab.doc.row_at(byte);
@@ -2437,8 +2513,11 @@ impl Application for Notes {
                     let metrics = self.view.metrics;
                     let horizontal = self.view.modifiers.shift_key();
                     let width = self.settings.tab_width as usize;
+                    let rendered = self.rendered();
                     if let Some(tab) = self.current_mut() {
-                        if (horizontal || delta[0] != 0.0) && !metrics.wrap {
+                        if rendered {
+                            tab.doc.scroll_y += delta[1];
+                        } else if (horizontal || delta[0] != 0.0) && !metrics.wrap {
                             let amount = if delta[0] != 0.0 { delta[0] } else { delta[1] };
                             let longest = (tab.doc.scroll_row
                                 ..(tab.doc.scroll_row + metrics.rows).min(tab.doc.lines()))
@@ -2794,6 +2873,20 @@ impl Application for Notes {
                 .key(code, mods);
             self.sync_vim(result)?;
             return Ok(true);
+        }
+        if let NativeKey::Named(named) = key {
+            let page = self.view.live.page();
+            let delta = match named {
+                NamedKey::ArrowUp => -1,
+                NamedKey::ArrowDown => 1,
+                NamedKey::PageUp => -page,
+                NamedKey::PageDown => page,
+                _ => 0,
+            };
+            if delta != 0 && self.markdown_vertical(delta, shift) {
+                self.changed()?;
+                return Ok(true);
+            }
         }
         let metrics = self.view.metrics;
         let doc = &mut self.current_mut().unwrap().doc;

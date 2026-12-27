@@ -1,9 +1,12 @@
 mod app;
 mod editor;
 mod file_document;
+mod filetype;
 mod host;
 mod ipc;
 mod library_preview;
+mod live;
+mod markdown;
 mod paint;
 mod recovery;
 mod store;

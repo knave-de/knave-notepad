@@ -31,7 +31,7 @@ impl Notes {
             .settings
             .vim
             .then(|| VimEditor::with_store(&doc.text, 0, self.modal_store.clone()));
-        self.tabs.insert(id.clone(), Tab { doc, vim });
+        self.tabs.insert(id.clone(), Tab::new(doc, vim));
         self.files.insert(id.clone(), file);
         self.update_shared_views(&id);
         self.open(id)

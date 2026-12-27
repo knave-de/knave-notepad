@@ -20,6 +20,7 @@ pub(super) struct WindowView {
     pub(super) overview_page: usize,
     pub(super) overview_sort: OverviewSort,
     pub(super) metrics: Metrics,
+    pub(super) live: LiveView,
     pub(super) focused: bool,
     pub(super) dragging: bool,
     pub(super) gutter_drag: bool,
@@ -28,6 +29,7 @@ pub(super) struct WindowView {
     pub(super) pointer: [f32; 2],
     pub(super) modifiers: ModifiersState,
     pub(super) last_click: Option<(Instant, [f32; 2], u8)>,
+    pub(super) click_byte: usize,
     pub(super) tab_scroll: f32,
     pub(super) tab_hits: Vec<TabHit>,
     pub(super) tab_drag: Option<(String, f32)>,
@@ -67,6 +69,7 @@ impl WindowView {
             overview_page: 0,
             overview_sort: OverviewSort::default(),
             metrics: Metrics::default(),
+            live: LiveView::default(),
             focused: false,
             dragging: false,
             gutter_drag: false,
@@ -75,6 +78,7 @@ impl WindowView {
             pointer: [0.0; 2],
             modifiers: ModifiersState::empty(),
             last_click: None,
+            click_byte: 0,
             tab_scroll: 0.0,
             tab_hits: vec![],
             tab_drag: None,
@@ -101,6 +105,7 @@ pub(super) struct ViewPosition {
     pub(super) anchor: usize,
     pub(super) scroll_row: usize,
     pub(super) scroll_col: usize,
+    pub(super) scroll_y: f32,
 }
 
 impl ViewPosition {
@@ -110,12 +115,14 @@ impl ViewPosition {
             anchor: doc.anchor,
             scroll_row: doc.scroll_row,
             scroll_col: doc.scroll_col,
+            scroll_y: doc.scroll_y,
         }
     }
 
     pub(super) fn restore(self, tab: &mut Tab) {
         tab.doc
             .restore_view(self.cursor, self.anchor, self.scroll_row, self.scroll_col);
+        tab.doc.scroll_y = self.scroll_y;
         if let Some(vim) = &mut tab.vim {
             vim.place(&tab.doc.text, tab.doc.cursor);
         }

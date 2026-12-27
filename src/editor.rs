@@ -17,6 +17,8 @@ pub struct Document {
     pub anchor: usize,
     pub scroll_row: usize,
     pub scroll_col: usize,
+    /// Pixels scrolled into `scroll_row`; used by the markdown view only.
+    pub scroll_y: f32,
     pub overwrite: bool,
     pub revision: u64,
     starts: Vec<usize>,
@@ -200,6 +202,24 @@ impl Document {
         if text.ends_with(char::is_whitespace) {
             self.break_group();
         }
+    }
+    /// Replace a range without moving the cursor or changing the selection.
+    pub fn replace(&mut self, range: Range<usize>, text: &str) {
+        self.checkpoint(false);
+        let adjust = |byte: usize| {
+            if byte >= range.end {
+                byte - range.len() + text.len()
+            } else {
+                byte.min(range.start)
+            }
+        };
+        let (cursor, anchor) = (adjust(self.cursor), adjust(self.anchor));
+        self.text.replace_range(range, text);
+        self.reindex();
+        self.cursor = self.boundary(cursor);
+        self.anchor = self.boundary(anchor);
+        self.preferred = None;
+        self.revision += 1;
     }
     pub fn delete(&mut self, forward: bool, word: bool, settings: &Settings) {
         if self.selection().is_empty() {
