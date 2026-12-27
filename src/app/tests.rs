@@ -976,8 +976,39 @@ fn clicking_a_checkbox_changes_the_source_and_can_be_undone() {
 }
 
 #[test]
+fn line_numbers_and_word_wrap_apply_to_rendered_notes() {
+    let (_dir, mut app) = app();
+    app.settings.line_numbers = true;
+    app.settings.word_wrap = false;
+    app.create().unwrap();
+    app.text(&("# Title\n".to_owned() + &"word ".repeat(300) + "\nlast"))
+        .unwrap();
+    app.current_mut().unwrap().doc.place(0, false);
+    draw(&mut app);
+    assert_eq!(app.current().unwrap().doc.scroll_x, 0.0);
+    let area = app.view.scene.bounds(EDITOR).unwrap();
+    let position = [area.x + 200.0, area.y + 100.0];
+    let scroll = |app: &mut Notes, delta| {
+        app.input(&Input::Scroll { position, delta }).unwrap();
+        draw(app);
+        app.current().unwrap().doc.scroll_x
+    };
+    assert_eq!(scroll(&mut app, [120.0, 0.0]), 120.0);
+    // Clicking a number selects its line, whatever is scrolled under it.
+    let point = [area.x + 6.0, area.y + 30.0];
+    app.input(&Input::PointerDown(point)).unwrap();
+    app.input(&Input::PointerUp(point)).unwrap();
+    assert_eq!(app.current().unwrap().doc.selection(), 0..8);
+    app.settings.word_wrap = true;
+    draw(&mut app);
+    assert_eq!(app.current().unwrap().doc.scroll_x, 0.0);
+    assert_eq!(scroll(&mut app, [120.0, 0.0]), 0.0);
+}
+
+#[test]
 fn arrows_and_vim_screen_motions_follow_wrapped_rows() {
     let (_dir, mut app) = app();
+    app.settings.word_wrap = true;
     app.create().unwrap();
     app.text(&("word ".repeat(100) + "\nlast")).unwrap();
     app.current_mut().unwrap().doc.place(0, false);

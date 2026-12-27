@@ -19,6 +19,9 @@ pub struct Palette {
     pub on_accent: Color,
     pub surface: Color,
     pub selected: Color,
+    /// Background of code and table headers.
+    pub code: Color,
+    pub border: Color,
 }
 impl Palette {
     pub fn from_scene(scene: &knave_ui::toolkit::Scene) -> Self {
@@ -50,6 +53,12 @@ impl Palette {
             on_accent: role(90004),
             surface: role(90001),
             selected: role(90002),
+            code: scene
+                .theme_color("--surface")
+                .unwrap_or_else(|| role(90001)),
+            border: scene
+                .theme_color("--border-strong")
+                .unwrap_or_else(|| role(90002)),
         }
     }
 }

@@ -56,10 +56,14 @@ you typed.
   checkboxes, links, and divider lines are drawn. Click a checkbox to toggle it.
 - Ctrl+click opens a link. Web and mail links open in the desktop's default app;
   links to existing files open in Notes. Other kinds of link do not open.
-- Tables stay as monospace source so their columns line up. Images also stay as
-  source. JSX, imports, and exports in `.mdx` files are shown as code.
-- Text wraps in a centred column without line numbers. The line number, word wrap,
-  current-line, and visible whitespace settings apply to plain text only.
+- Tables are drawn with aligned columns, and symbols inside a cell appear while the
+  cursor touches them. The `---` row under the header shows only while the cursor is
+  on it. Images stay as source. JSX, imports, and exports in `.mdx` files are shown
+  as code.
+- The line number, word wrap, current-line, and visible whitespace settings apply as
+  they do in plain text. With word wrap on, wide tables wrap inside their cells; with
+  it off, long lines and tables scroll sideways.
+- Tab and Library titles leave out the symbols too.
 - **Show Markdown Source** in the **…** menu switches the current document to plain
   text, and **Render Markdown** switches it back.
 - Documents over 1 MiB open as plain text to keep typing fast; the status bar says so.

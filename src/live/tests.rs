@@ -81,6 +81,8 @@ const PALETTE: Palette = Palette {
     on_accent: Color::rgba(3, 3, 3, 255),
     surface: Color::rgba(4, 4, 4, 255),
     selected: Color::rgba(5, 5, 5, 255),
+    code: Color::rgba(6, 6, 6, 255),
+    border: Color::rgba(7, 7, 7, 255),
 };
 
 struct Harness {
@@ -89,6 +91,7 @@ struct Harness {
     grid: Grid,
     area: Rect,
     frozen: bool,
+    settings: Settings,
 }
 
 impl Harness {
@@ -101,6 +104,12 @@ impl Harness {
             grid: Grid { measured: 0 },
             area: Rect::new(10.0, 50.0, 400.0, 300.0),
             frozen: false,
+            settings: Settings {
+                word_wrap: true,
+                line_numbers: false,
+                highlight_line: false,
+                ..Default::default()
+            },
         };
         harness.sync();
         harness
@@ -110,8 +119,7 @@ impl Harness {
             id: "a",
             mdx: false,
             area: self.area,
-            font_size: 16.0,
-            tab_width: 4,
+            settings: &self.settings,
             palette: PALETTE,
             frozen: self.frozen,
         };
@@ -128,8 +136,13 @@ impl Harness {
             clear_color: Color::BACKGROUND,
             commands: vec![],
         };
-        self.view
-            .paint(&mut list, &self.doc, PALETTE, (true, false, ""));
+        self.view.paint(
+            &mut list,
+            &self.doc,
+            &self.settings,
+            PALETTE,
+            (true, false, ""),
+        );
         list.commands
     }
     fn painted(&mut self) -> Vec<String> {
@@ -349,4 +362,148 @@ fn selections_cover_text_across_lines() {
     // Text on three lines, and two line breaks.
     assert_eq!(selected, 5);
     assert_eq!(h.painted(), ["one", "**two**", "three"]);
+}
+
+const TABLE: &str = "| Name | Meaning |\n| --- | ---: |\n| **Done** | merged |\n| x | y |\nend";
+
+fn table_edges(h: &Harness, row: usize) -> Vec<f32> {
+    let laid = h.view.slots[row].laid.as_ref().unwrap();
+    laid.spec.grid.as_ref().unwrap().edges.clone()
+}
+
+#[test]
+fn table_cells_line_up_and_hide_their_bars() {
+    let mut h = Harness::new(TABLE, TABLE.len());
+    assert_eq!(
+        h.painted(),
+        ["Name", "Meaning", "Done", "merged", "x", "y", "end"]
+    );
+    assert_eq!(table_edges(&h, 0), table_edges(&h, 2));
+    assert_eq!(table_edges(&h, 0), table_edges(&h, 3));
+    assert_eq!(h.view.slots[1].height, 0.0);
+    // The second column is aligned right.
+    let laid = h.view.slots[3].laid.as_ref().unwrap();
+    let edge = *table_edges(&h, 3).last().unwrap();
+    assert!((laid.content[1].x + laid.content[1].end_x() + CELL[0] - edge).abs() < 1.5);
+    // The row under the header appears as source while it is being edited.
+    h.place(TABLE.find("---").unwrap());
+    assert!(h.painted().contains(&"| --- | ---: |".to_owned()));
+    assert!(h.view.slots[1].height > 10.0);
+}
+
+#[test]
+fn every_byte_of_a_table_row_has_its_own_cursor_position() {
+    for text in [
+        TABLE,
+        "|a||\n|-|-|\n|  |é界|",
+        "a | b\n- | -\nc | d | extra",
+    ] {
+        let mut h = Harness::new(text, 0);
+        for (byte, c) in text.char_indices().filter(|(_, c)| *c != '\n') {
+            // Moving the cursor can reveal syntax, so compare within one layout.
+            h.place(byte);
+            let row = h.doc.row();
+            let start = h.doc.start(row);
+            let laid = h.view.slots[row].laid.as_ref().unwrap();
+            let (x, next) = (
+                laid.caret(byte - start).x,
+                laid.caret(byte - start + c.len_utf8()).x,
+            );
+            assert!(next > x, "{text:?} byte {byte}: {x} then {next}");
+            let in_text = laid.content.iter().any(|block| {
+                block
+                    .text
+                    .cell
+                    .as_ref()
+                    .is_none_or(|cell| cell.body.contains(&(byte - start)))
+            });
+            if in_text {
+                let caret = h.view.caret(&h.doc).unwrap();
+                assert_eq!(h.view.hit(&h.doc, [caret.x, caret.y + 4.0]), byte);
+            }
+        }
+    }
+}
+
+#[test]
+fn wide_tables_wrap_inside_cells_only_when_wrapping() {
+    let long = "word ".repeat(40);
+    let text = format!("end\n\n| a | b |\n|---|---|\n| short | {long} |");
+    let mut h = Harness::new(&text, 0);
+    let rows = |h: &Harness| h.view.slots[4].laid.as_ref().unwrap().content[1].rows.len();
+    assert!(rows(&h) > 3);
+    assert!(*table_edges(&h, 4).last().unwrap() <= h.view.column.width);
+    // The narrow column keeps its natural width.
+    let laid = h.view.slots[4].laid.as_ref().unwrap();
+    assert_eq!(laid.content[0].rows.len(), 1);
+    h.settings.word_wrap = false;
+    h.sync();
+    assert_eq!(rows(&h), 1);
+    assert!(*table_edges(&h, 4).last().unwrap() > h.view.column.width);
+}
+
+#[test]
+fn without_word_wrap_lines_stay_whole_and_scroll_sideways() {
+    let text = format!("{}\nshort", "word ".repeat(3000));
+    let mut h = Harness::new(&text, 0);
+    h.settings.word_wrap = false;
+    h.sync();
+    let laid = h.view.slots[0].laid.as_ref().unwrap();
+    assert!(laid.content.len() > 1);
+    assert!(laid.content.iter().all(|block| block.rows.len() == 1));
+    assert!(h.view.slots[0].height < 60.0);
+    for cursor in [text.len() - 6, 9000, 0] {
+        h.place(cursor);
+        let caret = h.view.caret(&h.doc).unwrap();
+        assert!(caret.x >= h.view.column.x && caret.x <= h.area.x + h.area.width);
+        assert_eq!(
+            h.view.hit(&h.doc, [caret.x, caret.y + 4.0]),
+            cursor,
+            "cursor {cursor}"
+        );
+    }
+    h.view.vertical(&mut h.doc, 1, false);
+    assert_eq!(h.doc.row(), 1);
+    h.view.scroll_across(&mut h.doc, 1e9);
+    assert_eq!(h.doc.scroll_x, h.view.overflow());
+    h.settings.word_wrap = true;
+    h.sync();
+    assert_eq!(h.doc.scroll_x, 0.0);
+}
+
+#[test]
+fn line_numbers_and_line_settings_apply() {
+    let mut h = Harness::new("# a\n\nb c\nd", 5);
+    let numbers = |h: &mut Harness| -> Vec<String> {
+        h.commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                DisplayCommand::Text { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(numbers(&mut h).is_empty());
+    let left = h.view.column.x;
+    h.settings.line_numbers = true;
+    h.sync();
+    assert_eq!(numbers(&mut h), ["1", "2", "3", "4"]);
+    assert!(h.view.column.x > left);
+    assert!(h.view.in_gutter([h.area.x + 5.0, 60.0]));
+    h.settings.relative_numbers = true;
+    assert_eq!(numbers(&mut h), ["2", "1", "3", "1"]);
+    let shapes = |h: &mut Harness, color| {
+        h.commands()
+            .into_iter()
+            .filter(|command| {
+                matches!(command, DisplayCommand::Shape { paint, .. } if paint.fill == Some(color))
+            })
+            .count()
+    };
+    let before = shapes(&mut h, PALETTE.surface);
+    h.settings.highlight_line = true;
+    assert_eq!(shapes(&mut h, PALETTE.surface), before + 1);
+    let before = shapes(&mut h, PALETTE.muted);
+    h.settings.show_whitespace = true;
+    assert_eq!(shapes(&mut h, PALETTE.muted), before + 1);
 }

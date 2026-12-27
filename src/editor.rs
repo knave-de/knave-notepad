@@ -19,6 +19,8 @@ pub struct Document {
     pub scroll_col: usize,
     /// Pixels scrolled into `scroll_row`; used by the markdown view only.
     pub scroll_y: f32,
+    /// Pixels scrolled sideways; used by the markdown view only.
+    pub scroll_x: f32,
     pub overwrite: bool,
     pub revision: u64,
     starts: Vec<usize>,

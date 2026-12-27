@@ -106,6 +106,7 @@ pub(super) struct ViewPosition {
     pub(super) scroll_row: usize,
     pub(super) scroll_col: usize,
     pub(super) scroll_y: f32,
+    pub(super) scroll_x: f32,
 }
 
 impl ViewPosition {
@@ -116,6 +117,7 @@ impl ViewPosition {
             scroll_row: doc.scroll_row,
             scroll_col: doc.scroll_col,
             scroll_y: doc.scroll_y,
+            scroll_x: doc.scroll_x,
         }
     }
 
@@ -123,6 +125,7 @@ impl ViewPosition {
         tab.doc
             .restore_view(self.cursor, self.anchor, self.scroll_row, self.scroll_col);
         tab.doc.scroll_y = self.scroll_y;
+        tab.doc.scroll_x = self.scroll_x;
         if let Some(vim) = &mut tab.vim {
             vim.place(&tab.doc.text, tab.doc.cursor);
         }

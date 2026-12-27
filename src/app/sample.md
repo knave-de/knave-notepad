@@ -20,9 +20,11 @@ fn main() {
 }
 ```
 
-| Item | Count |
-| ---- | ----- |
-| Milk | 2     |
+| Status | Meaning | Count |
+| --- | --- | ---: |
+| **Done** | Merged on `master` (nested/unit verified; hardware verification noted where pending). | 12 |
+| **Partial** | Some of the agreed target is merged; what is left is listed under the item. | 3 |
+| Later | [Parked](https://example.com) | |
 
 ---
 #### Smaller heading

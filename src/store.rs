@@ -46,13 +46,17 @@ impl Note {
             return name.clone();
         }
         if let Some(title) = &self.indexed_title {
-            return title.clone();
+            return crate::markdown::title(title).unwrap_or_else(|| title.clone());
         }
-        self.text
-            .lines()
-            .find(|s| !s.trim().is_empty())
-            .unwrap_or("Untitled note")
-            .trim()
+        let first = || {
+            self.text
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+        };
+        crate::markdown::title(&self.text)
+            .or_else(|| first().map(str::to_owned))
+            .unwrap_or_else(|| "Untitled note".into())
             .chars()
             .take(60)
             .collect()

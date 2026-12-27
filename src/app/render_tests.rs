@@ -114,6 +114,7 @@ fn real_fonts_draw_and_position_the_sample() {
     let (_dir, mut app) = app();
     app.create().unwrap();
     app.text(include_str!("sample.md")).unwrap();
+    app.settings.word_wrap = true;
     let text = app.current().unwrap().doc.text.clone();
     let show = |app: &mut Notes, cursor: usize| {
         let doc = &mut app.current_mut().unwrap().doc;
@@ -138,11 +139,22 @@ fn real_fonts_draw_and_position_the_sample() {
     app.action(Action::Toggled(ElementId(42), true)).unwrap();
     app.action(Action::Activated(ElementId(5))).unwrap();
     app.action(Action::Activated(ElementId(2))).unwrap();
-    show(&mut app, text.find("println").unwrap());
+    app.settings.relative_numbers = true;
+    show(&mut app, text.find("Partial").unwrap());
     gpu.frame(&mut app, [1000, 1260], "vim.png");
+    app.settings.word_wrap = false;
+    app.settings.show_whitespace = true;
+    show(&mut app, text.find("println").unwrap());
+    gpu.frame(&mut app, [760, 1100], "unwrapped.png");
+    app.settings.word_wrap = true;
 
     // Clicking where the cursor is drawn puts it back in the same place.
     for (byte, _) in text.char_indices() {
+        // Table bars are not drawn; clicking where one would be lands in a cell.
+        let line = text[..byte].rfind('\n').map_or(0, |at| at + 1);
+        if text[line..].starts_with('|') {
+            continue;
+        }
         app.current_mut().unwrap().doc.place(byte, false);
         app.view.live.follow();
         app.layout(&mut gpu.painter);
@@ -166,10 +178,17 @@ fn real_fonts_draw_and_position_the_sample() {
 fn typing_in_a_large_document_stays_fast() {
     let mut gpu = Gpu::new();
     let sample = include_str!("sample.md");
-    for size in [10_000, 100_000, 1_000_000] {
+    let table = "| Name | Meaning |\n| --- | --- |\n".to_owned()
+        + &"| **Done** | merged and verified on `master` |\n".repeat(2000);
+    let documents = [10_000, 100_000, 1_000_000]
+        .map(|size| sample.repeat(size / sample.len()))
+        .into_iter()
+        .chain([table]);
+    for document in documents {
+        let size = document.len();
         let (_dir, mut app) = app();
         app.create().unwrap();
-        app.text(&sample.repeat(size / sample.len())).unwrap();
+        app.text(&document).unwrap();
         let middle = app.current().unwrap().doc.lines() / 2;
         let start = app.current().unwrap().doc.start(middle);
         app.current_mut().unwrap().doc.place(start, false);

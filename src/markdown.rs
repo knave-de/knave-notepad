@@ -2,6 +2,7 @@
 //!
 //! The source is never rewritten. Each line records which bytes are syntax, and the
 //! selection range that brings that syntax back while it is being edited.
+pub use pulldown_cmark::Alignment;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 
@@ -19,8 +20,9 @@ pub enum Kind {
     Heading(u8),
     /// Fenced or indented code, HTML, MDX expressions, and front matter.
     Code,
-    /// Kept as aligned monospace source.
     Table,
+    /// The `| --- |` row, drawn as a border unless it is being edited.
+    Delimiter,
     Rule,
 }
 
@@ -61,9 +63,24 @@ pub struct Line {
     pub spans: Vec<(Range<usize>, u8)>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table {
+    pub rows: Range<usize>,
+    pub alignments: Vec<Alignment>,
+}
+
+/// One table cell. Offsets are relative to the line.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Cell {
+    /// Everything up to the next cell, with its bar and padding.
+    pub raw: Range<usize>,
+    pub body: Range<usize>,
+}
+
 #[derive(Default)]
 pub struct Analysis {
     pub lines: Vec<Line>,
+    pub tables: Vec<Table>,
     pub links: Vec<(Range<usize>, String)>,
 }
 
@@ -137,6 +154,7 @@ pub fn parse(text: &str, mdx: bool) -> Analysis {
     let mut lines = vec![Line::default(); count];
     let mut info = vec![RowInfo::default(); count];
     let mut links: Vec<(Range<usize>, String)> = Vec::new();
+    let mut tables = Vec::new();
     let mut open: Vec<Open> = Vec::new();
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
@@ -214,8 +232,13 @@ pub fn parse(text: &str, mdx: bool) -> Analysis {
                         block(&mut lines, Kind::Code);
                         continue;
                     }
-                    Tag::Table(_) => {
+                    Tag::Table(alignments) => {
                         block(&mut lines, Kind::Table);
+                        let rows = rows.of(&range);
+                        if rows.len() > 1 {
+                            lines[rows.start + 1].kind = Kind::Delimiter;
+                        }
+                        tables.push(Table { rows, alignments });
                         continue;
                     }
                     Tag::TableHead => {
@@ -300,15 +323,17 @@ pub fn parse(text: &str, mdx: bool) -> Analysis {
 
     for (row, line) in lines.iter_mut().enumerate() {
         let end = rows.end(row);
-        if matches!(line.kind, Kind::Text | Kind::Heading(_)) {
+        if matches!(line.kind, Kind::Text | Kind::Heading(_) | Kind::Table) {
             bare_links(&rows, row, line, &mut links);
-        } else if line.kind == Kind::Table {
-            line.marks.clear();
         }
         prefix(text, rows.starts[row]..end, &info[row], line);
     }
     links.sort_by_key(|(range, _)| range.start);
-    Analysis { lines, links }
+    Analysis {
+        lines,
+        tables,
+        links,
+    }
 }
 
 fn close(rows: &Rows, lines: &mut [Line], links: &mut Vec<(Range<usize>, String)>, entry: Open) {
@@ -394,7 +419,11 @@ fn bare_links(rows: &Rows, row: usize, line: &mut Line, links: &mut Vec<(Range<u
             continue;
         };
         let length = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`'))
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '<' | '>' | '"' | '`')
+                    || (c == '|' && line.kind == Kind::Table)
+            })
             .unwrap_or(rest.len());
         let mut url = rest[..length].trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*']);
         // Drop a bracket opened before the address, as in `(see https://example.com)`.
@@ -485,6 +514,70 @@ fn prefix(text: &str, range: Range<usize>, info: &RowInfo, line: &mut Line) {
         break;
     }
     line.prefix = position;
+}
+
+/// Split a table row at its unescaped bars. Extra cells are kept, unlike in HTML output.
+pub fn cells(source: &str, from: usize) -> Vec<Cell> {
+    let blank = |c: char| matches!(c, ' ' | '\t');
+    let end = source.len();
+    let trim = |range: Range<usize>| {
+        let text = &source[range.clone()];
+        let start = range.start + text.len() - text.trim_start_matches(blank).len();
+        if start == range.end {
+            // Leave one space of padding before text typed into an empty cell.
+            let middle = (range.start + 1).min(range.end);
+            return middle..middle;
+        }
+        start..start + text.trim_matches(blank).len()
+    };
+    let bytes = source.as_bytes();
+    let bars = (from..end).filter(|&at| {
+        let escapes = bytes[from..at].iter().rev().take_while(|b| **b == b'\\');
+        bytes[at] == b'|' && escapes.count() % 2 == 0
+    });
+    let mut cells: Vec<Cell> = Vec::new();
+    let (mut raw, mut body) = (from, from);
+    for bar in bars {
+        if cells.is_empty() && raw == body && source[from..bar].chars().all(blank) {
+            body = bar + 1;
+            continue;
+        }
+        cells.push(Cell {
+            raw: raw..bar + 1,
+            body: trim(body..bar),
+        });
+        (raw, body) = (bar + 1, bar + 1);
+    }
+    match cells.last_mut() {
+        Some(last) if source[body..].chars().all(blank) => last.raw.end = end,
+        _ => cells.push(Cell {
+            raw: raw..end,
+            body: trim(body..end),
+        }),
+    }
+    cells
+}
+
+/// The first line with visible text, as the markdown view draws it.
+pub fn title(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(20)
+        .find_map(|source| {
+            let analysis = parse(source, false);
+            let line = &analysis.lines[0];
+            if line.kind == Kind::Code {
+                return None;
+            }
+            let shown: String = source
+                .char_indices()
+                .filter(|(at, _)| !line.marks.iter().any(|mark| mark.range.contains(at)))
+                .map(|(_, c)| c)
+                .collect();
+            let shown = shown.trim();
+            (!shown.is_empty() && shown.contains(|c| c != '#')).then(|| shown.to_owned())
+        })
 }
 
 #[cfg(test)]
@@ -642,15 +735,60 @@ mod tests {
     }
 
     #[test]
-    fn tables_and_images_keep_their_source() {
-        let table = "| **a** | b |\n| --- | --- |\n| `c` | d |";
-        assert_eq!(shown(table), table.split('\n').collect::<Vec<_>>());
-        assert!(
-            parse(table, false)
-                .lines
-                .iter()
-                .all(|line| line.kind == Kind::Table)
+    fn tables_split_into_cells_that_cover_the_whole_row() {
+        let table = "| **a** | b |\n| --- | :-: |\n| `c` | d |\nafter";
+        let analysis = parse(table, false);
+        let kinds: Vec<_> = analysis.lines.iter().map(|line| line.kind).collect();
+        assert_eq!(kinds[..3], [Kind::Table, Kind::Delimiter, Kind::Table]);
+        assert_eq!(
+            analysis.tables[0].alignments,
+            [Alignment::None, Alignment::Center]
         );
+        assert_eq!(shown(table)[0], "| a | b |");
+        for (row, bodies) in [
+            ("| a | b c |", vec!["a", "b c"]),
+            ("a | b", vec!["a", "b"]),
+            ("|a||", vec!["a", ""]),
+            ("| a \\| b | c |  ", vec!["a \\| b", "c"]),
+            ("| é | 界 | extra", vec!["é", "界", "extra"]),
+            ("|", vec![""]),
+            ("|  |", vec![""]),
+        ] {
+            let cells = cells(row, 0);
+            let found: Vec<_> = cells.iter().map(|cell| &row[cell.body.clone()]).collect();
+            assert_eq!(found, bodies, "{row}");
+            assert_eq!(
+                (cells[0].raw.start, cells.last().unwrap().raw.end),
+                (0, row.len())
+            );
+            for pair in cells.windows(2) {
+                assert_eq!(pair[0].raw.end, pair[1].raw.start);
+            }
+            for cell in &cells {
+                assert!(cell.raw.start <= cell.body.start && cell.body.end <= cell.raw.end);
+            }
+        }
+    }
+
+    #[test]
+    fn titles_read_like_the_drawn_first_line() {
+        for (text, expected) in [
+            ("# Research *Statement*\nx", Some("Research Statement")),
+            ("\n\n- [ ] **buy** [milk](https://a.b)", Some("buy milk")),
+            ("---\n## After a rule", Some("After a rule")),
+            ("1. First", Some("1. First")),
+            ("plain # text", Some("plain # text")),
+            ("#", None),
+            ("", None),
+        ] {
+            assert_eq!(title(text).as_deref(), expected, "{text}");
+        }
+        // Titles saved by earlier versions are converted when shown.
+        assert_eq!(title(&title("# A `b`").unwrap()).unwrap(), "A b");
+    }
+
+    #[test]
+    fn images_and_rules_are_recognized() {
         assert_eq!(shown("![alt](a.png)"), ["![alt](a.png)"]);
         assert_eq!(parse("a\n\n---", false).lines[2].kind, Kind::Rule);
     }

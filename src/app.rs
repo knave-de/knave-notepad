@@ -2343,7 +2343,13 @@ impl Application for Notes {
                 self.view.message = None;
                 self.view.preedit.clear();
                 let rendered = self.rendered();
-                if !rendered && !self.settings.word_wrap && p[1] > area.y + area.height - 10.0 {
+                let across = if rendered {
+                    self.current()
+                        .is_some_and(|tab| self.view.live.on_scrollbar(&tab.doc, *p))
+                } else {
+                    !self.settings.word_wrap && p[1] > area.y + area.height - 10.0
+                };
+                if across {
                     self.view.horizontal_drag = true;
                     return Ok(true);
                 }
@@ -2351,7 +2357,7 @@ impl Application for Notes {
                     self.view.scroll_drag = true;
                     return Ok(true);
                 }
-                if rendered && self.press_markdown(*p)? {
+                if rendered && !self.view.live.in_gutter(*p) && self.press_markdown(*p)? {
                     return Ok(true);
                 }
                 let clicks = self
@@ -2367,7 +2373,11 @@ impl Application for Notes {
                 let metrics = self.view.metrics;
                 let width = self.settings.tab_width as usize;
                 let extend = self.view.modifiers.shift_key();
-                self.view.gutter_drag = !rendered && p[0] < area.x + metrics.gutter;
+                self.view.gutter_drag = if rendered {
+                    self.view.live.in_gutter(*p)
+                } else {
+                    p[0] < area.x + metrics.gutter
+                };
                 let gutter = self.view.gutter_drag;
                 // Syntax appearing after the first click can move text under the pointer.
                 let repeated = (rendered && clicks > 1).then_some(self.view.click_byte);
@@ -2412,6 +2422,10 @@ impl Application for Notes {
                         self.save();
                         self.rebuild()?;
                     }
+                    return Ok(true);
+                }
+                if self.view.horizontal_drag && self.rendered() {
+                    self.drag_markdown_across(p[0]);
                     return Ok(true);
                 }
                 if self.view.horizontal_drag {
@@ -2459,6 +2473,13 @@ impl Application for Notes {
                         .filter(|_| self.rendered())
                         .map(|tab| self.view.live.hit(&tab.doc, *p));
                     let area = self.view.scene.bounds(EDITOR).unwrap_or_default();
+                    if live.is_some() && !gutter {
+                        if self.view.live.in_gutter(*p) {
+                            self.scroll_markdown_across(-AUTOSCROLL);
+                        } else if p[0] > area.x + area.width {
+                            self.scroll_markdown_across(AUTOSCROLL);
+                        }
+                    }
                     if let Some(tab) = self.current_mut() {
                         if live.is_some() {
                             if p[1] < area.y {
@@ -2514,10 +2535,20 @@ impl Application for Notes {
                     let horizontal = self.view.modifiers.shift_key();
                     let width = self.settings.tab_width as usize;
                     let rendered = self.rendered();
+                    if rendered {
+                        let (across, down) = if horizontal && !self.settings.word_wrap {
+                            (delta[0] + delta[1], 0.0)
+                        } else {
+                            (delta[0], delta[1])
+                        };
+                        self.scroll_markdown_across(across);
+                        if let Some(tab) = self.current_mut() {
+                            tab.doc.scroll_y += down;
+                        }
+                        return Ok(true);
+                    }
                     if let Some(tab) = self.current_mut() {
-                        if rendered {
-                            tab.doc.scroll_y += delta[1];
-                        } else if (horizontal || delta[0] != 0.0) && !metrics.wrap {
+                        if (horizontal || delta[0] != 0.0) && !metrics.wrap {
                             let amount = if delta[0] != 0.0 { delta[0] } else { delta[1] };
                             let longest = (tab.doc.scroll_row
                                 ..(tab.doc.scroll_row + metrics.rows).min(tab.doc.lines()))

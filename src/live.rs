@@ -5,20 +5,26 @@
 //! offset into it. Only lines near the viewport are measured; the others use estimates.
 use crate::{
     editor::Document,
-    markdown::{self, Analysis, Kind, Line, Shown},
+    markdown::{self, Alignment, Analysis, Kind, Line, Shown},
     paint::{Palette, contains, rect},
+    store::Settings,
 };
 use knave_ui::toolkit::{Caret, TextMeasurer};
 use knave_ui::{
     Border, Color, CornerRadii, DisplayCommand, DisplayList, FontStyle, ImageStyle, Rect,
     ShapePaint, TextAlign, TextSpan, TextStyle, TextWrap, Transform2D, UiImage,
 };
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Characters across the reading column, in units of the font size.
-const COLUMN: f32 = 46.0;
-const SIDE: f32 = 24.0;
+/// Space between text and the gutter or window edge.
+const SIDE: f32 = 16.0;
+/// Space inside table cells.
+const CELL: [f32; 2] = [10.0, 5.0];
+/// Rows measured for a table's column widths. Text in later rows wraps to fit.
+const TABLE_ROWS: usize = 500;
+/// Unwrapped pieces are shorter, because the renderer also limits how wide text can be.
+const UNWRAPPED_PIECE: usize = 256;
 const TOP: f32 = 20.0;
 const BOTTOM: f32 = 60.0;
 const CODE_PAD: f32 = 8.0;
@@ -35,8 +41,7 @@ pub struct Env<'a> {
     pub id: &'a str,
     pub mdx: bool,
     pub area: Rect,
-    pub font_size: f32,
-    pub tab_width: usize,
+    pub settings: &'a Settings,
     pub palette: Palette,
     /// Keep syntax as it is while a pointer selection is in progress.
     pub frozen: bool,
@@ -58,6 +63,27 @@ enum Decoration {
     Strike,
 }
 
+/// Where a table cell sits, relative to the table.
+#[derive(Clone, Debug, PartialEq)]
+struct CellBox {
+    left: f32,
+    width: f32,
+    raw: Range<usize>,
+    body: Range<usize>,
+    alignment: Alignment,
+}
+
+/// How a line's blocks are arranged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Flow {
+    /// Wrapped pieces, one below the other.
+    Stack,
+    /// Unwrapped pieces, side by side.
+    Line,
+    /// Table cells.
+    Cells,
+}
+
 /// One text block: its input, before measuring.
 #[derive(Clone, Debug, PartialEq)]
 struct Text {
@@ -68,6 +94,7 @@ struct Text {
     spans: Vec<TextSpan>,
     segments: Vec<Segment>,
     decorations: Vec<(Range<usize>, Decoration)>,
+    cell: Option<CellBox>,
 }
 
 impl Text {
@@ -79,7 +106,14 @@ impl Text {
             spans: Vec::new(),
             segments: Vec::new(),
             decorations: Vec::new(),
+            cell: None,
         }
+    }
+    /// Where the cursor goes when nothing is drawn.
+    fn empty(&self) -> usize {
+        self.cell
+            .as_ref()
+            .map_or(self.source, |cell| cell.body.start)
     }
     fn len(&self) -> usize {
         self.segments.last().map_or(0, |last| last.display.end)
@@ -138,7 +172,7 @@ impl Text {
         }
         self.segments
             .last()
-            .map_or(self.source, |last| last.source.end)
+            .map_or(self.empty(), |last| last.source.end)
     }
 }
 
@@ -150,6 +184,13 @@ struct Check {
     byte: usize,
 }
 
+/// The borders of one table row.
+#[derive(Clone, Debug, PartialEq)]
+struct Grid {
+    edges: Vec<f32>,
+    header: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Spec {
     before: f32,
@@ -158,6 +199,8 @@ struct Spec {
     pad: [f32; 2],
     code: bool,
     rule: bool,
+    flow: Flow,
+    grid: Option<Grid>,
     prefix: Option<Text>,
     content: Vec<Text>,
     quotes: Vec<usize>,
@@ -253,6 +296,9 @@ impl Block {
             .partition_point(|row| row.carets.end <= index)
             .min(self.rows.len() - 1)
     }
+    fn end_x(&self) -> f32 {
+        self.rows.last().map_or(0.0, |row| row.end_x)
+    }
     /// The source offset nearest `x` on one row.
     fn hit(&self, row: usize, x: f32) -> usize {
         let nearest = self.carets[self.rows[row].carets.clone()]
@@ -288,34 +334,69 @@ struct Laid {
     spec: Spec,
     prefix: Option<Block>,
     content: Vec<Block>,
+    /// Where content begins, after the prefix.
+    origin: f32,
+    width: f32,
     height: f32,
 }
 
 impl Laid {
-    fn new(mut spec: Spec, measure: &mut dyn TextMeasurer) -> Self {
+    fn new(spec: Spec, measure: &mut dyn TextMeasurer) -> Self {
         let prefix = spec
             .prefix
             .clone()
             .map(|text| Block::measure(text, 0.0, spec.before, measure));
-        let x = prefix
+        let origin = prefix.as_ref().map_or(0.0, Block::end_x);
+        let (mut x, mut y) = (origin, spec.before);
+        let mut bottom = prefix
             .as_ref()
-            .map_or(0.0, |block| block.rows.last().map_or(0.0, |row| row.end_x));
-        let mut y = spec.before;
-        let content = spec
-            .content
-            .iter_mut()
-            .map(|text| {
-                // Deep nesting still leaves room to read.
-                let mut text = text.clone();
-                text.width = (text.width - x).max(text.width * 0.25);
-                let block = Block::measure(text, x, y, measure);
-                y += block.height;
-                block
-            })
-            .collect();
-        let height = y.max(prefix.as_ref().map_or(0.0, |block| block.y + block.height));
+            .map_or(spec.before, |block| block.y + block.height);
+        let mut content = Vec::with_capacity(spec.content.len());
+        for text in &spec.content {
+            let mut text = text.clone();
+            let block = match (spec.flow, text.cell.clone()) {
+                (Flow::Cells, Some(cell)) => {
+                    let left = origin + cell.left + CELL[0];
+                    let mut block = Block::measure(text, left, y + CELL[1], measure);
+                    let free = (cell.width - CELL[0] * 2.0 - block.end_x()).max(0.0);
+                    if block.rows.len() == 1 {
+                        block.x += match cell.alignment {
+                            Alignment::Center => free / 2.0,
+                            Alignment::Right => free,
+                            Alignment::None | Alignment::Left => 0.0,
+                        };
+                    }
+                    bottom = bottom.max(block.y + block.height + CELL[1]);
+                    block
+                }
+                (Flow::Line, _) => {
+                    let block = Block::measure(text, x, y, measure);
+                    x += block.end_x();
+                    bottom = bottom.max(y + block.height);
+                    block
+                }
+                _ => {
+                    // Deep nesting still leaves room to read.
+                    text.width = (text.width - origin).max(text.width * 0.25);
+                    let block = Block::measure(text, origin, y, measure);
+                    y += block.height;
+                    bottom = bottom.max(y);
+                    block
+                }
+            };
+            content.push(block);
+        }
+        let width = match &spec.grid {
+            Some(grid) => origin + grid.edges.last().copied().unwrap_or_default(),
+            None => content
+                .iter()
+                .flat_map(|block| block.rows.iter().map(|row| block.x + row.end_x))
+                .fold(origin, f32::max),
+        };
         Self {
-            height: height + spec.after,
+            height: bottom + spec.after,
+            width,
+            origin,
             spec,
             prefix,
             content,
@@ -337,67 +418,115 @@ impl Laid {
         let mut caret = block.caret(block.text.display(source));
         caret.x += block.x;
         caret.y += block.y;
+        if let Some(cell) = &block.text.cell {
+            // Bars and padding are not drawn, so the cursor crosses them in even steps.
+            let left = self.origin + cell.left;
+            let step = |from: usize, to: usize| {
+                (source - from) as f32 / to.saturating_sub(from).max(1) as f32
+            };
+            if source < cell.body.start {
+                caret.x = left + (caret.x - left) * step(cell.raw.start, cell.body.start);
+            } else if source > cell.body.end {
+                let right = left + cell.width;
+                caret.x += (right - caret.x) * step(cell.body.end, cell.raw.end);
+            }
+        }
         caret
     }
-    /// Visual rows a vertical motion can land on.
-    fn rows(&self) -> Vec<(usize, usize)> {
-        self.content
-            .iter()
-            .enumerate()
-            .flat_map(|(index, block)| (0..block.rows.len()).map(move |row| (index, row)))
+    /// The block a vertical motion at `x` passes through, and its rows.
+    fn lane(&self, x: f32) -> Vec<(&Block, usize)> {
+        let all = |blocks: &[Block]| -> Vec<(usize, usize)> {
+            blocks
+                .iter()
+                .enumerate()
+                .flat_map(|(index, block)| (0..block.rows.len()).map(move |row| (index, row)))
+                .collect()
+        };
+        let rows = match self.spec.flow {
+            Flow::Stack => all(&self.content),
+            Flow::Line | Flow::Cells => {
+                let index = self.column(x);
+                (0..self.content[index].rows.len())
+                    .map(|row| (index, row))
+                    .collect()
+            }
+        };
+        rows.into_iter()
+            .map(|(index, row)| (&self.content[index], row))
             .collect()
     }
-    fn row_index(&self, source: usize) -> usize {
-        let before = |index: usize| {
-            self.content[..index]
-                .iter()
-                .map(|block| block.rows.len())
-                .sum::<usize>()
-        };
+    /// The side-by-side block containing `x`.
+    fn column(&self, x: f32) -> usize {
         self.content
             .iter()
-            .rposition(|block| block.text.source <= source)
-            .map_or(0, |index| {
-                let block = &self.content[index];
-                before(index) + block.row_of(block.text.display(source))
+            .rposition(|block| match &block.text.cell {
+                Some(cell) => self.origin + cell.left <= x,
+                None => block.x <= x,
             })
+            .unwrap_or(0)
+    }
+    fn row_index(&self, source: usize) -> usize {
+        let block = self.block_at(source);
+        let row = block.row_of(block.text.display(source));
+        if self.spec.flow != Flow::Stack {
+            return row;
+        }
+        self.content
+            .iter()
+            .take_while(|other| other.text.source < block.text.source)
+            .map(|other| other.rows.len())
+            .sum::<usize>()
+            + row
     }
     fn hit_row(&self, row: usize, x: f32) -> usize {
-        let rows = self.rows();
-        let (block, row) = rows[row.min(rows.len() - 1)];
-        let block = &self.content[block];
+        let lane = self.lane(x);
+        let (block, row) = lane[row.min(lane.len() - 1)];
         block.hit(row, x - block.x)
     }
     fn hit(&self, x: f32, y: f32) -> usize {
         if let Some(prefix) = &self.prefix
-            && x < self.content[0].x
+            && x < self.origin
             && y < prefix.y + prefix.height
         {
             return prefix.hit(0, x);
         }
-        let block = self
-            .content
+        let lane = self.lane(x);
+        let (block, row) = lane
             .iter()
-            .rfind(|block| block.y <= y)
-            .unwrap_or(&self.content[0]);
-        let row = block
-            .rows
-            .iter()
-            .rposition(|row| block.y + row.y <= y)
-            .unwrap_or(0);
+            .rfind(|(block, row)| block.y + block.rows[*row].y <= y)
+            .or(lane.first())
+            .copied()
+            .unwrap();
         block.hit(row, x - block.x)
     }
     /// Rectangles covering a source range, relative to the line.
     fn rects(&self, source: Range<usize>) -> Vec<Rect> {
-        self.blocks()
-            .flat_map(|block| {
-                let range = block.text.display(source.start)..block.text.display(source.end);
+        let mut rects = Vec::new();
+        for block in self.blocks() {
+            let range = block.text.display(source.start)..block.text.display(source.end);
+            rects.extend(
                 block
                     .rects(range)
                     .into_iter()
-                    .map(|r| Rect::new(r.x + block.x, r.y + block.y, r.width, r.height))
-            })
-            .collect()
+                    .map(|r| Rect::new(r.x + block.x, r.y + block.y, r.width, r.height)),
+            );
+            let Some(cell) = &block.text.cell else {
+                continue;
+            };
+            for gap in [cell.raw.start..cell.body.start, cell.body.end..cell.raw.end] {
+                let part = source.start.max(gap.start)..source.end.min(gap.end);
+                if part.start < part.end {
+                    let from = self.caret(part.start);
+                    let to = if part.end == cell.raw.end {
+                        self.origin + cell.left + cell.width
+                    } else {
+                        self.caret(part.end).x
+                    };
+                    rects.push(Rect::new(from.x, from.y, to - from.x, from.height));
+                }
+            }
+        }
+        rects
     }
 }
 
@@ -406,6 +535,14 @@ struct Slot {
     laid: Option<Laid>,
     /// Measured, or estimated from the length of the line.
     height: f32,
+}
+
+/// What a table's column widths depend on besides its text.
+#[derive(Clone, PartialEq)]
+struct TableKey {
+    reveal: Option<Range<usize>>,
+    font_size: f32,
+    available: f32,
 }
 
 #[derive(Default)]
@@ -417,7 +554,11 @@ pub struct LiveView {
     area: Rect,
     column: Rect,
     font_size: f32,
+    wrap: bool,
+    gutter: f32,
     mdx: bool,
+    /// Column widths by first row, for the current text.
+    tables: HashMap<usize, (TableKey, Vec<f32>)>,
     reveal: Range<usize>,
     /// Horizontal position kept across vertical motions, valid at one cursor.
     goal: Option<(usize, f32)>,
@@ -431,20 +572,20 @@ fn body_line(font_size: f32) -> f32 {
     (font_size * 1.6).round()
 }
 
-fn text_style(kind: Kind, font_size: f32, color: Color) -> TextStyle {
+fn text_style(kind: Kind, font_size: f32, wrap: bool, color: Color) -> TextStyle {
     let (scale, leading) = match kind {
         Kind::Heading(1) => (1.8, 1.35),
         Kind::Heading(2) => (1.5, 1.35),
         Kind::Heading(3) => (1.25, 1.4),
         Kind::Heading(4) => (1.1, 1.45),
-        Kind::Code | Kind::Table => (0.9, 1.55),
-        Kind::Text | Kind::Heading(_) | Kind::Rule => (1.0, 1.6),
+        Kind::Code | Kind::Delimiter => (0.9, 1.55),
+        Kind::Text | Kind::Heading(_) | Kind::Rule | Kind::Table => (1.0, 1.6),
     };
     let size = font_size * scale;
     TextStyle {
         color,
         font_family: match kind {
-            Kind::Code | Kind::Table => "monospace",
+            Kind::Code | Kind::Delimiter => "monospace",
             _ => "sans-serif",
         }
         .into(),
@@ -455,7 +596,11 @@ fn text_style(kind: Kind, font_size: f32, color: Color) -> TextStyle {
         } else {
             400
         },
-        wrap: TextWrap::WordOrGlyph,
+        wrap: if wrap {
+            TextWrap::WordOrGlyph
+        } else {
+            TextWrap::None
+        },
         align: TextAlign::Start,
         ..Default::default()
     }
@@ -488,14 +633,23 @@ impl LiveView {
                 ..Self::default()
             };
         }
-        let width = (env.area.width - SIDE * 2.0)
-            .min(env.font_size * COLUMN)
-            .max(80.0);
-        let resized = self.column.width != width || self.font_size != env.font_size;
+        let font_size = env.settings.font_size as f32;
+        self.gutter = if env.settings.line_numbers {
+            let digits = doc.lines().to_string().len().max(3);
+            (((digits + 2) as f32) * font_size * 0.6).ceil()
+        } else {
+            0.0
+        };
+        // The scrollbar covers the right edge.
+        let width = (env.area.width - self.gutter - SIDE * 2.0).max(80.0);
+        let resized = self.column.width != width
+            || self.font_size != font_size
+            || self.wrap != env.settings.word_wrap;
         self.area = env.area;
-        self.font_size = env.font_size;
+        self.font_size = font_size;
+        self.wrap = env.settings.word_wrap;
         self.column = Rect::new(
-            env.area.x + ((env.area.width - width) / 2.0).max(0.0).round(),
+            env.area.x + self.gutter + SIDE,
             env.area.y,
             width,
             env.area.height,
@@ -512,6 +666,9 @@ impl LiveView {
         }
 
         doc.scroll_col = 0;
+        if self.wrap {
+            doc.scroll_x = 0.0;
+        }
         doc.scroll_row = doc.scroll_row.min(doc.lines() - 1);
         if std::mem::take(&mut self.follow) {
             self.reach(doc, &env, measure);
@@ -565,6 +722,7 @@ impl LiveView {
         let end = self.slots.len().saturating_sub(kept).max(first);
         let added = doc.lines().saturating_sub(first + kept);
         self.analysis = markdown::parse(&doc.text, mdx);
+        self.tables.clear();
         self.mdx = mdx;
         self.text.clone_from(&doc.text);
         self.slots.splice(
@@ -580,12 +738,24 @@ impl LiveView {
     }
 
     fn estimate(&self, doc: &Document, row: usize) -> f32 {
-        let style = text_style(self.analysis.lines[row].kind, self.font_size, Color::TEXT);
+        let kind = self.analysis.lines[row].kind;
+        if kind == Kind::Delimiter {
+            return 0.0;
+        }
+        let style = text_style(kind, self.font_size, self.wrap, Color::TEXT);
+        let padding = if kind == Kind::Table {
+            CELL[1] * 2.0
+        } else {
+            0.0
+        };
+        if !self.wrap {
+            return style.line_height + padding;
+        }
         let length = (doc.end(row) - doc.start(row)) as f32;
         let rows = (length * style.font_size * 0.52 / self.column.width)
             .ceil()
             .max(1.0);
-        rows * style.line_height
+        rows * style.line_height + padding
     }
 
     fn ensure(
@@ -595,7 +765,11 @@ impl LiveView {
         env: &Env,
         measure: &mut dyn TextMeasurer,
     ) -> f32 {
-        let spec = self.spec(doc, row, env);
+        let columns = match self.analysis.lines[row].kind {
+            Kind::Table => self.columns(doc, row, env, measure),
+            _ => Vec::new(),
+        };
+        let spec = self.spec(doc, row, env, columns);
         let slot = &mut self.slots[row];
         if slot.laid.as_ref().is_none_or(|laid| laid.spec != spec) {
             let laid = Laid::new(spec, measure);
@@ -603,6 +777,72 @@ impl LiveView {
             slot.laid = Some(laid);
         }
         slot.height
+    }
+
+    fn table(&self, row: usize) -> Option<&markdown::Table> {
+        let after = self
+            .analysis
+            .tables
+            .partition_point(|table| table.rows.start <= row);
+        let table = &self.analysis.tables[after.checked_sub(1)?];
+        table.rows.contains(&row).then_some(table)
+    }
+
+    /// Column widths that fit every measured cell of the table around `row`.
+    fn columns(
+        &mut self,
+        doc: &Document,
+        row: usize,
+        env: &Env,
+        measure: &mut dyn TextMeasurer,
+    ) -> Vec<f32> {
+        let Some(table) = self.table(row) else {
+            return Vec::new();
+        };
+        let rows = table.rows.clone();
+        let (start, end) = (doc.start(rows.start), doc.end(rows.end - 1));
+        let first = &self.analysis.lines[rows.start];
+        let indent = (first.prefix - start) as f32 * self.font_size * 0.6;
+        let key = TableKey {
+            reveal: (self.reveal.start <= end && self.reveal.end >= start)
+                .then(|| self.reveal.clone()),
+            font_size: self.font_size,
+            available: if self.wrap {
+                self.column.width - indent
+            } else {
+                f32::INFINITY
+            },
+        };
+        if let Some((cached, widths)) = self.tables.get(&rows.start)
+            && *cached == key
+        {
+            return widths.clone();
+        }
+        let mut widths: Vec<f32> = Vec::new();
+        for row in rows.clone().take(TABLE_ROWS) {
+            let line = &self.analysis.lines[row];
+            if line.kind != Kind::Table {
+                continue;
+            }
+            let (source, start) = (doc.line(row), doc.start(row));
+            let style = text_style(line.kind, self.font_size, false, env.palette.fg);
+            for (index, cell) in markdown::cells(source, line.prefix - start)
+                .into_iter()
+                .enumerate()
+            {
+                let mut text = Text::new(cell.body.start, 16_384.0, style.clone());
+                self.runs(&mut text, line, source, start, cell.body, env);
+                let width = Block::measure(text, 0.0, 0.0, measure).end_x();
+                if index == widths.len() {
+                    widths.push(self.font_size * 1.5);
+                }
+                // Rounding up keeps text that fits from wrapping.
+                widths[index] = widths[index].max(width.ceil() + 1.0);
+            }
+        }
+        fit(&mut widths, key.available - 1.0);
+        self.tables.insert(rows.start, (key, widths.clone()));
+        widths
     }
 
     /// Scroll until the cursor is inside the viewport.
@@ -614,6 +854,14 @@ impl LiveView {
             .as_ref()
             .unwrap()
             .caret(doc.cursor - doc.start(row));
+        if !self.wrap {
+            let right = doc.scroll_x + self.column.width - MARGIN;
+            if caret.x < doc.scroll_x + MARGIN {
+                doc.scroll_x = (caret.x - MARGIN * 4.0).max(0.0);
+            } else if caret.x > right {
+                doc.scroll_x += caret.x - right + MARGIN * 4.0;
+            }
+        }
         let height = self.area.height;
         if row < doc.scroll_row || (row == doc.scroll_row && caret.y - MARGIN < doc.scroll_y) {
             doc.scroll_row = row;
@@ -668,12 +916,12 @@ impl LiveView {
         }
     }
 
-    fn spec(&self, doc: &Document, row: usize, env: &Env) -> Spec {
+    fn spec(&self, doc: &Document, row: usize, env: &Env, columns: Vec<f32>) -> Spec {
         let line = &self.analysis.lines[row];
         let start = doc.start(row);
         let source = doc.line(row);
         let palette = &env.palette;
-        let style = text_style(line.kind, env.font_size, palette.fg);
+        let style = text_style(line.kind, self.font_size, self.wrap, palette.fg);
         let code = |row: Option<usize>| {
             row.and_then(|row| self.analysis.lines.get(row))
                 .is_some_and(|line| line.kind == Kind::Code)
@@ -687,7 +935,7 @@ impl LiveView {
         };
         let pad = [edge(!code(row.checked_sub(1))), edge(!code(Some(row + 1)))];
         let heading = match line.kind {
-            Kind::Heading(_) => (env.font_size * 0.3).round(),
+            Kind::Heading(_) => (self.font_size * 0.3).round(),
             _ => 0.0,
         };
         let mut spec = Spec {
@@ -697,6 +945,8 @@ impl LiveView {
             code: line.kind == Kind::Code,
             rule: line.kind == Kind::Rule
                 && !line.marks.iter().any(|mark| mark.revealed(&self.reveal)),
+            flow: if self.wrap { Flow::Stack } else { Flow::Line },
+            grid: None,
             prefix: None,
             content: Vec::new(),
             quotes: Vec::new(),
@@ -707,8 +957,106 @@ impl LiveView {
             spec.prefix = Some(self.prefix(source, start, line, &style, env, &mut spec));
         }
 
-        // Style changes, syntax edges, and piece breaks divide the line into runs.
-        let mut edges = vec![prefix_end, source.len()];
+        if line.kind == Kind::Delimiter {
+            let touched = self.reveal.start <= start + source.len() && self.reveal.end >= start;
+            if !touched {
+                // The header's bottom border stands in for this row.
+                let mut style = style;
+                style.line_height = 0.0;
+                spec.prefix = None;
+                spec.content
+                    .push(Text::new(prefix_end, self.column.width, style));
+                return spec;
+            }
+        }
+        if line.kind == Kind::Table && !columns.is_empty() {
+            self.table_row(line, source, start, row, &columns, env, &mut spec);
+            return spec;
+        }
+
+        // Long lines are divided at spaces where possible.
+        let piece = if self.wrap { PIECE } else { UNWRAPPED_PIECE };
+        let mut position = prefix_end;
+        loop {
+            let mut next = source.len();
+            if next - position > piece * 2 {
+                next = position + piece;
+                while !source.is_char_boundary(next) {
+                    next += 1;
+                }
+                if let Some(space) = source[next..].find(' ').filter(|space| *space < piece / 4) {
+                    next += space + 1;
+                }
+            }
+            let mut text = Text::new(position, self.column.width, style.clone());
+            self.runs(&mut text, line, source, start, position..next, env);
+            spec.content.push(text);
+            position = next;
+            if position == source.len() {
+                return spec;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn table_row(
+        &self,
+        line: &Line,
+        source: &str,
+        start: usize,
+        row: usize,
+        columns: &[f32],
+        env: &Env,
+        spec: &mut Spec,
+    ) {
+        let table = self.table(row);
+        let mut style = text_style(line.kind, self.font_size, true, env.palette.fg);
+        style.wrap = TextWrap::WordOrGlyph;
+        let mut edges = vec![0.0];
+        for width in columns {
+            edges.push(edges.last().unwrap() + width + CELL[0] * 2.0);
+        }
+        for (index, cell) in markdown::cells(source, line.prefix - start)
+            .into_iter()
+            .enumerate()
+        {
+            // Rows past the measured part of a long table can have more cells.
+            if index + 1 == edges.len() {
+                edges.push(edges.last().unwrap() + self.font_size * 8.0);
+            }
+            let width = edges[index + 1] - edges[index];
+            let mut text = Text::new(cell.raw.start, width - CELL[0] * 2.0, style.clone());
+            self.runs(&mut text, line, source, start, cell.body.clone(), env);
+            text.cell = Some(CellBox {
+                left: edges[index],
+                width,
+                raw: cell.raw,
+                body: cell.body,
+                alignment: table
+                    .and_then(|table| table.alignments.get(index))
+                    .copied()
+                    .unwrap_or(Alignment::None),
+            });
+            spec.content.push(text);
+        }
+        spec.flow = Flow::Cells;
+        spec.grid = Some(Grid {
+            edges,
+            header: table.is_some_and(|table| table.rows.start == row),
+        });
+    }
+
+    /// Add part of a line, leaving out syntax the selection does not touch.
+    fn runs(
+        &self,
+        text: &mut Text,
+        line: &Line,
+        source: &str,
+        start: usize,
+        part: Range<usize>,
+        env: &Env,
+    ) {
+        let mut edges = vec![part.start, part.end];
         for range in line
             .spans
             .iter()
@@ -717,31 +1065,11 @@ impl LiveView {
         {
             edges.extend([range.start - start, range.end - start]);
         }
-        let mut breaks = Vec::new();
-        let mut position = prefix_end;
-        while source.len() - position > PIECE * 2 {
-            let mut next = position + PIECE;
-            while !source.is_char_boundary(next) {
-                next += 1;
-            }
-            if let Some(space) = source[next..].find(' ').filter(|space| *space < 1024) {
-                next += space + 1;
-            }
-            breaks.push(next);
-            position = next;
-        }
-        edges.extend(&breaks);
-        edges.retain(|edge| *edge >= prefix_end);
+        edges.retain(|edge| part.start <= *edge && *edge <= part.end);
         edges.sort_unstable();
         edges.dedup();
-
-        let mut text = Text::new(prefix_end, self.column.width, style.clone());
         for pair in edges.windows(2) {
             let (from, to) = (pair[0], pair[1]);
-            if breaks.contains(&from) {
-                let next = Text::new(from, self.column.width, style.clone());
-                spec.content.push(std::mem::replace(&mut text, next));
-            }
             let at = start + from;
             let mut flags = line
                 .spans
@@ -754,9 +1082,10 @@ impl LiveView {
                 }
                 flags |= markdown::MUTED;
             }
-            let span = span(&style, flags, env);
+            let span = span(&text.style, flags, env);
             let first = text.len();
-            text_run(&mut text, &source[from..to], from, env.tab_width, &span);
+            let tab_width = env.settings.tab_width as usize;
+            text_run(text, &source[from..to], from, tab_width, &span);
             let range = first..text.len();
             for (flag, decoration) in [
                 (markdown::CODE, Decoration::Code),
@@ -776,8 +1105,6 @@ impl LiveView {
                 }
             }
         }
-        spec.content.push(text);
-        spec
     }
 
     fn prefix(
@@ -793,7 +1120,7 @@ impl LiveView {
         let mono = TextSpan {
             color: Some(env.palette.muted),
             font_family: Some("monospace".into()),
-            font_size: Some(env.font_size),
+            font_size: Some(self.font_size),
             line_height: Some(style.line_height),
             ..Default::default()
         };
@@ -819,9 +1146,21 @@ impl LiveView {
             let mut from = position;
             for part in source[position..next].split_inclusive(|c: char| c.is_whitespace()) {
                 let body = part.trim_end();
-                text_run(&mut text, body, from, env.tab_width, &number);
+                text_run(
+                    &mut text,
+                    body,
+                    from,
+                    env.settings.tab_width as usize,
+                    &number,
+                );
                 from += body.len();
-                text_run(&mut text, &part[body.len()..], from, env.tab_width, &mono);
+                text_run(
+                    &mut text,
+                    &part[body.len()..],
+                    from,
+                    env.settings.tab_width as usize,
+                    &mono,
+                );
                 from += part.len() - body.len();
             }
             let Some(mark) = mark else {
@@ -866,7 +1205,7 @@ impl LiveView {
         let laid = self.slots.get(row)?.laid.as_ref()?;
         let caret = laid.caret(doc.cursor - doc.start(row));
         Some(Rect::new(
-            self.column.x + caret.x,
+            self.column.x - doc.scroll_x + caret.x,
             self.area.y + y + caret.y,
             2.0,
             caret.height,
@@ -886,7 +1225,7 @@ impl LiveView {
         })
     }
     /// The visible line at a point, and the point relative to it.
-    fn locate(&self, point: [f32; 2]) -> Option<(usize, &Laid, f32, f32)> {
+    fn locate(&self, doc: &Document, point: [f32; 2]) -> Option<(usize, &Laid, f32, f32)> {
         let y = point[1] - self.area.y;
         let (row, top) = self
             .visible
@@ -894,15 +1233,16 @@ impl LiveView {
             .rfind(|(_, top)| *top <= y)
             .or(self.visible.first())?;
         let laid = self.slots[*row].laid.as_ref()?;
-        Some((*row, laid, point[0] - self.column.x, y - top))
+        Some((*row, laid, point[0] - self.column.x + doc.scroll_x, y - top))
     }
     pub fn hit(&self, doc: &Document, point: [f32; 2]) -> usize {
-        self.locate(point).map_or(doc.cursor, |(row, laid, x, y)| {
-            doc.start(row) + laid.hit(x, y)
-        })
+        self.locate(doc, point)
+            .map_or(doc.cursor, |(row, laid, x, y)| {
+                doc.start(row) + laid.hit(x, y)
+            })
     }
     pub fn link(&self, doc: &Document, point: [f32; 2]) -> Option<&str> {
-        let (row, laid, x, y) = self.locate(point)?;
+        let (row, laid, x, y) = self.locate(doc, point)?;
         let (start, end) = (doc.start(row), doc.end(row));
         let first = self
             .analysis
@@ -920,7 +1260,7 @@ impl LiveView {
     }
     /// The byte to change when a drawn checkbox is clicked, and its current state.
     pub fn check(&self, doc: &Document, point: [f32; 2]) -> Option<(usize, bool)> {
-        let (row, laid, x, y) = self.locate(point)?;
+        let (row, laid, x, y) = self.locate(doc, point)?;
         let check = laid.spec.check.as_ref()?;
         let mut target = self.check_rect(laid, check);
         target = Rect::new(
@@ -959,7 +1299,7 @@ impl LiveView {
             self.slots[line]
                 .laid
                 .as_ref()
-                .map_or(1, |laid| laid.rows().len())
+                .map_or(1, |laid| laid.lane(x).len())
         };
         for _ in 0..delta.unsigned_abs() {
             if delta > 0 {
@@ -994,6 +1334,38 @@ impl LiveView {
         }
     }
 
+    /// Whether a point is over the line numbers.
+    pub fn in_gutter(&self, point: [f32; 2]) -> bool {
+        point[0] < self.area.x + self.gutter
+    }
+    /// How far the visible lines extend past the right edge.
+    fn overflow(&self) -> f32 {
+        if self.wrap {
+            return 0.0;
+        }
+        let width = self
+            .visible
+            .iter()
+            .filter_map(|(row, _)| self.slots[*row].laid.as_ref())
+            .map(|laid| laid.width)
+            .fold(0.0, f32::max);
+        (width + MARGIN - self.column.width).max(0.0)
+    }
+    /// Whether a point is over the horizontal scrollbar.
+    pub fn on_scrollbar(&self, doc: &Document, point: [f32; 2]) -> bool {
+        (self.overflow() > 0.0 || doc.scroll_x > 0.0)
+            && point[1] > self.area.y + self.area.height - 10.0
+    }
+    pub fn scroll_across(&self, doc: &mut Document, delta: f32) {
+        doc.scroll_x = (doc.scroll_x + delta).clamp(0.0, self.overflow());
+    }
+    /// Jump across to where the horizontal scrollbar was dragged.
+    pub fn scroll_across_to(&self, doc: &mut Document, x: f32) {
+        let left = self.area.x + self.gutter;
+        let fraction = (x - left) / (self.area.width - self.gutter).max(1.0);
+        doc.scroll_x = self.overflow() * fraction.clamp(0.0, 1.0);
+    }
+
     /// Jump to a fraction of the document, from the scrollbar.
     pub fn scroll_to(&self, doc: &mut Document, fraction: f32) {
         let total: f32 = self.slots.iter().map(|slot| slot.height).sum();
@@ -1012,32 +1384,103 @@ impl LiveView {
         &mut self,
         list: &mut DisplayList,
         doc: &Document,
+        settings: &Settings,
         palette: Palette,
         (focused, block_cursor, preedit): (bool, bool, &str),
     ) {
-        let area = self.area;
-        rect(list, area, palette.bg, area);
+        let window = self.area;
+        rect(list, window, palette.bg, window);
+        let gutter = Rect::new(window.x, window.y, self.gutter, window.height);
+        rect(list, gutter, palette.surface, window);
+        // Text scrolled sideways stays out of the gutter.
+        let area = Rect::new(
+            window.x + self.gutter,
+            window.y,
+            (window.width - self.gutter - 10.0).max(0.0),
+            window.height,
+        );
         let selection = doc.selection();
         let cursor_row = doc.row();
         let caret = self.caret(doc);
+        // One rectangle per code block, so no seams show between its lines.
+        let mut bands: Vec<(f32, f32)> = Vec::new();
         for (row, top) in &self.visible {
             let laid = self.slots[*row].laid.as_ref().unwrap();
             let spec = &laid.spec;
-            let (x, y) = (self.column.x, area.y + top);
+            if !spec.code {
+                continue;
+            }
+            let from = area.y + top + spec.before - spec.pad[0];
+            let to = area.y + top + laid.height - spec.after + spec.pad[1];
+            match bands.last_mut() {
+                Some((_, end)) if (*end - from).abs() < 0.5 => *end = to,
+                _ => bands.push((from, to)),
+            }
+        }
+        for (from, to) in bands {
+            rect(
+                list,
+                Rect::new(area.x, from, area.width, to - from),
+                palette.code,
+                area,
+            );
+        }
+        for (row, top) in &self.visible {
+            let laid = self.slots[*row].laid.as_ref().unwrap();
+            let spec = &laid.spec;
+            let (x, y) = (self.column.x - doc.scroll_x, area.y + top);
             let start = doc.start(*row);
             let place = |r: Rect| Rect::new(x + r.x, y + r.y, r.width, r.height);
-            if spec.code {
+            let inner = laid.height - spec.before - spec.after;
+            if settings.line_numbers && inner >= self.font_size {
+                let first = laid.content[0].rows[0].height;
+                let top = if spec.grid.is_some() { CELL[1] } else { 0.0 };
+                let number = if settings.relative_numbers && *row != cursor_row {
+                    row.abs_diff(cursor_row)
+                } else {
+                    row + 1
+                };
+                let mut style = crate::paint::style(
+                    self.font_size,
+                    true,
+                    if *row == cursor_row {
+                        palette.fg
+                    } else {
+                        palette.muted
+                    },
+                );
+                style.align = TextAlign::End;
+                style.line_height = style.line_height.min(first);
+                let bounds = Rect::new(
+                    gutter.x + 2.0,
+                    y + spec.before + top,
+                    gutter.width - 12.0,
+                    first,
+                );
+                crate::paint::text(list, bounds, number.to_string(), style, gutter);
+            }
+            if settings.highlight_line && *row == cursor_row {
                 rect(
                     list,
-                    Rect::new(
-                        x - 12.0,
-                        y + spec.before - spec.pad[0],
-                        self.column.width + 24.0,
-                        laid.height - spec.before - spec.after + spec.pad[0] + spec.pad[1],
-                    ),
+                    Rect::new(area.x, y + spec.before, area.width, inner),
                     palette.surface,
                     area,
                 );
+            }
+            if let Some(grid) = &spec.grid {
+                let right = laid.width - laid.origin;
+                if grid.header {
+                    let fill = Rect::new(laid.origin, spec.before, right, inner);
+                    rect(list, place(fill), palette.code, area);
+                    let top = Rect::new(laid.origin, spec.before, right, 1.0);
+                    rect(list, place(top), palette.border, area);
+                }
+                let bottom = Rect::new(laid.origin, spec.before + inner - 1.0, right, 1.0);
+                rect(list, place(bottom), palette.border, area);
+                for edge in &grid.edges {
+                    let line = Rect::new(laid.origin + edge, spec.before, 1.0, inner);
+                    rect(list, place(line), palette.border, area);
+                }
             }
             if let Some(prefix) = &laid.prefix {
                 for quote in &spec.quotes {
@@ -1075,7 +1518,7 @@ impl LiveView {
                             )),
                             paint: ShapePaint {
                                 radii: CornerRadii::uniform(4.0),
-                                ..ShapePaint::fill(palette.surface)
+                                ..ShapePaint::fill(palette.code)
                             },
                             transform: Transform2D::IDENTITY,
                             clip: Some(area),
@@ -1118,13 +1561,15 @@ impl LiveView {
                 let bounds = place(Rect::new(
                     block.x,
                     block.y,
-                    block.text.width,
+                    block.text.width.max(block.end_x() + 2.0),
                     // Extra room would centre a single row vertically.
                     block.height,
                 ));
                 if block.text.spans.is_empty()
                     || bounds.y >= area.y + area.height
                     || bounds.y + bounds.height <= area.y
+                    || bounds.x >= area.x + area.width
+                    || bounds.x + bounds.width <= area.x
                 {
                     continue;
                 }
@@ -1154,6 +1599,35 @@ impl LiveView {
                             1.0,
                         );
                         rect(list, place(line), color, area);
+                    }
+                }
+            }
+            if settings.show_whitespace {
+                let source = doc.line(*row);
+                for block in laid.blocks() {
+                    for segment in &block.text.segments {
+                        let Some(drawn) = source.get(segment.source.clone()) else {
+                            continue;
+                        };
+                        // Drawn markers are not whitespace, even if their source has some.
+                        if !segment.exact && drawn != "\t" {
+                            continue;
+                        }
+                        for (offset, _) in drawn.match_indices([' ', '\t']) {
+                            let at = segment.display.start + offset;
+                            let tab = drawn == "\t";
+                            let end = if tab { segment.display.end } else { at + 1 };
+                            for r in block.rects(at..end) {
+                                let size = if tab { [r.width - 4.0, 1.0] } else { [2.0; 2] };
+                                let dot = Rect::new(
+                                    block.x + r.x + (r.width - size[0]) / 2.0,
+                                    (block.y + r.y + (r.height - size[1]) / 2.0).round(),
+                                    size[0],
+                                    size[1],
+                                );
+                                rect(list, place(dot), palette.muted, area);
+                            }
+                        }
                     }
                 }
             }
@@ -1206,6 +1680,7 @@ impl LiveView {
                 let mut style = text_style(
                     self.analysis.lines[cursor_row].kind,
                     self.font_size,
+                    false,
                     palette.fg,
                 );
                 style.wrap = TextWrap::None;
@@ -1234,11 +1709,38 @@ impl LiveView {
             let y = (area.height - height) * (above / (total - area.height)).clamp(0.0, 1.0);
             rect(
                 list,
-                Rect::new(area.x + area.width - 8.0, area.y + y, 6.0, height),
+                Rect::new(window.x + window.width - 8.0, area.y + y, 6.0, height),
                 palette.muted,
-                area,
+                window,
             );
         }
+        let overflow = self.overflow().max(doc.scroll_x);
+        if overflow > 0.0 {
+            let width = (area.width * area.width / (area.width + overflow)).max(22.0);
+            let x = area.x + (area.width - width) * doc.scroll_x / overflow;
+            rect(
+                list,
+                Rect::new(x, window.y + window.height - 7.0, width, 5.0),
+                palette.muted,
+                window,
+            );
+        }
+    }
+}
+
+/// Shrink the widest columns until the table fits, leaving narrow ones alone.
+fn fit(widths: &mut [f32], available: f32) {
+    let room = available - widths.len() as f32 * CELL[0] * 2.0;
+    if widths.iter().sum::<f32>() <= room {
+        return;
+    }
+    let mut order: Vec<usize> = (0..widths.len()).collect();
+    order.sort_by(|a, b| widths[*a].total_cmp(&widths[*b]));
+    let mut left = room;
+    for (done, index) in order.iter().enumerate() {
+        let share = (left / (order.len() - done) as f32).floor().max(40.0);
+        widths[*index] = widths[*index].min(share);
+        left -= widths[*index];
     }
 }
 

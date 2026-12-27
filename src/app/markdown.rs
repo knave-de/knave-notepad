@@ -42,6 +42,7 @@ impl Notes {
             tab.rendered = Some(rendered);
             // Both views scroll by source line; only the offset within it differs.
             tab.doc.scroll_y = 0.0;
+            tab.doc.scroll_x = 0.0;
             tab.doc.scroll_col = 0;
         }
         self.rebuild()?;
@@ -77,8 +78,7 @@ impl Notes {
             id,
             mdx,
             area,
-            font_size: self.settings.font_size as f32,
-            tab_width: self.settings.tab_width as usize,
+            settings: &self.settings,
             palette,
             frozen: self.view.dragging,
         };
@@ -93,6 +93,7 @@ impl Notes {
             self.view.live.paint(
                 list,
                 &tab.doc,
+                &self.settings,
                 palette,
                 (self.view.focused, block_cursor, &self.view.preedit),
             );
@@ -104,6 +105,22 @@ impl Notes {
             && let Some(tab) = self.tabs.get_mut(id)
         {
             self.view.live.scroll_to(&mut tab.doc, fraction);
+        }
+    }
+
+    /// Scroll sideways by a distance, or to where the scrollbar was dragged.
+    pub(super) fn scroll_markdown_across(&mut self, delta: f32) {
+        if let Some(id) = &self.view.active
+            && let Some(tab) = self.tabs.get_mut(id)
+        {
+            self.view.live.scroll_across(&mut tab.doc, delta);
+        }
+    }
+    pub(super) fn drag_markdown_across(&mut self, x: f32) {
+        if let Some(id) = &self.view.active
+            && let Some(tab) = self.tabs.get_mut(id)
+        {
+            self.view.live.scroll_across_to(&mut tab.doc, x);
         }
     }
 
