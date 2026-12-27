@@ -225,6 +225,7 @@ fn renderer_virtualizes_document_and_relative_gutter_tracks_cursor() {
     let (_, mut app) = app();
     app.create().unwrap();
     app.text(&"text\n".repeat(10_000)).unwrap();
+    app.toggle_rendered().unwrap();
     app.settings.relative_numbers = true;
     app.current_mut().unwrap().doc.place(50, false);
     app.current_mut().unwrap().doc.scroll_row = 8;
@@ -351,6 +352,7 @@ fn mouse_selection_and_scrollbars_operate_on_the_editor_viewport() {
     app.create().unwrap();
     app.text(&("x".repeat(240) + "\n" + &"row\n".repeat(100)))
         .unwrap();
+    app.toggle_rendered().unwrap();
     app.current_mut().unwrap().doc.place(0, false);
     app.current_mut().unwrap().doc.scroll_row = 0;
     app.current_mut().unwrap().doc.scroll_col = 0;
@@ -701,6 +703,7 @@ fn word_wrap_renders_long_line_as_multiple_rows_without_changing_text() {
     let text = "hello world ".repeat(30);
     app.text(&text).unwrap();
     app.action(Action::Toggled(ElementId(63), true)).unwrap();
+    app.toggle_rendered().unwrap();
     app.current_mut().unwrap().doc.place(0, false);
     let mut measure = Measure;
     let mut list = app
@@ -874,3 +877,207 @@ fn window_close_groups_dirty_files_and_explicit_discard_clears_checkpoints() {
         );
     }
 }
+
+fn draw(app: &mut Notes) -> DisplayList {
+    let mut measure = crate::live::tests::Grid { measured: 0 };
+    let mut list = app
+        .view
+        .scene
+        .display_list([1000.0, 720.0], &mut measure)
+        .clone();
+    app.paint(&mut list, &mut measure);
+    list
+}
+fn rich_lines(list: &DisplayList) -> Vec<String> {
+    list.commands
+        .iter()
+        .filter_map(|command| match command {
+            knave_ui::DisplayCommand::RichText { spans, .. } => {
+                Some(spans.iter().map(|span| span.text.as_str()).collect())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn notes_and_markdown_files_render_while_other_files_stay_plain() {
+    let (dir, mut app) = app();
+    app.create().unwrap();
+    app.text("# Title\n\n**bold**\n").unwrap();
+    assert_eq!(rich_lines(&draw(&mut app)), ["Title", "bold"]);
+    assert_eq!(app.book.notes[0].text, "# Title\n\n**bold**\n");
+
+    app.action(Action::Selected(ElementId(16), 3)).unwrap();
+    assert!(rich_lines(&draw(&mut app)).is_empty());
+    assert!(app.view.focused);
+    app.action(Action::Selected(ElementId(16), 3)).unwrap();
+    assert_eq!(rich_lines(&draw(&mut app)), ["Title", "bold"]);
+
+    for (name, rendered) in [("a.md", true), ("b.mdx", true), ("c.rs", false)] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "x\n# Title").unwrap();
+        app.open_file(&path).unwrap();
+        assert_eq!(app.renderable(), rendered, "{name}");
+        assert_eq!(!rich_lines(&draw(&mut app)).is_empty(), rendered, "{name}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x\n# Title");
+    }
+}
+
+#[test]
+fn oversized_markdown_opens_plain_with_a_reason_and_can_be_rendered() {
+    let (dir, mut app) = app();
+    let path = dir.path().join("large.md");
+    std::fs::write(&path, "text **bold**\n".repeat(80_000)).unwrap();
+    app.open_file(&path).unwrap();
+    assert!(!app.rendered());
+    assert!(app.status().contains("Plain text: large file"));
+    app.toggle_rendered().unwrap();
+    assert!(app.rendered());
+    assert!(!app.status().contains("large file"));
+    assert!(rich_lines(&draw(&mut app)).contains(&"text bold".to_owned()));
+}
+
+#[test]
+fn clicking_a_checkbox_changes_the_source_and_can_be_undone() {
+    for vim in [false, true] {
+        let (_dir, mut app) = app();
+        app.create().unwrap();
+        let text = "- [ ] buy milk\n\nend";
+        app.text(text).unwrap();
+        app.action(Action::Toggled(ElementId(42), vim)).unwrap();
+        draw(&mut app);
+        let area = app.view.scene.bounds(EDITOR).unwrap();
+        let find = |app: &Notes| {
+            (0..area.width as i32)
+                .map(|x| [area.x + x as f32, area.y + 32.0])
+                .find(|p| {
+                    app.view
+                        .live
+                        .check(&app.current().unwrap().doc, *p)
+                        .is_some()
+                })
+                .unwrap()
+        };
+        let point = find(&app);
+        app.input(&Input::PointerDown(point)).unwrap();
+        app.input(&Input::PointerUp(point)).unwrap();
+        assert_eq!(app.current().unwrap().doc.text, "- [x] buy milk\n\nend");
+        assert_eq!(app.current().unwrap().doc.cursor, text.len());
+        assert_eq!(app.book.notes[0].text, "- [x] buy milk\n\nend");
+        if vim {
+            app.key(&NativeKey::Character("u".into()), ModifiersState::empty())
+                .unwrap();
+        } else {
+            shortcut(&mut app, "z");
+        }
+        assert_eq!(app.current().unwrap().doc.text, text, "vim {vim}");
+    }
+}
+
+#[test]
+fn line_numbers_and_word_wrap_apply_to_rendered_notes() {
+    let (_dir, mut app) = app();
+    app.settings.line_numbers = true;
+    app.settings.word_wrap = false;
+    app.create().unwrap();
+    app.text(&("# Title\n".to_owned() + &"word ".repeat(300) + "\nlast"))
+        .unwrap();
+    app.current_mut().unwrap().doc.place(0, false);
+    draw(&mut app);
+    assert_eq!(app.current().unwrap().doc.scroll_x, 0.0);
+    let area = app.view.scene.bounds(EDITOR).unwrap();
+    let position = [area.x + 200.0, area.y + 100.0];
+    let scroll = |app: &mut Notes, delta| {
+        app.input(&Input::Scroll { position, delta }).unwrap();
+        draw(app);
+        app.current().unwrap().doc.scroll_x
+    };
+    assert_eq!(scroll(&mut app, [120.0, 0.0]), 120.0);
+    // Clicking a number selects its line, whatever is scrolled under it.
+    let point = [area.x + 6.0, area.y + 30.0];
+    app.input(&Input::PointerDown(point)).unwrap();
+    app.input(&Input::PointerUp(point)).unwrap();
+    assert_eq!(app.current().unwrap().doc.selection(), 0..8);
+    app.settings.word_wrap = true;
+    draw(&mut app);
+    assert_eq!(app.current().unwrap().doc.scroll_x, 0.0);
+    assert_eq!(scroll(&mut app, [120.0, 0.0]), 0.0);
+}
+
+#[test]
+fn arrows_and_vim_screen_motions_follow_wrapped_rows() {
+    let (_dir, mut app) = app();
+    app.settings.word_wrap = true;
+    app.create().unwrap();
+    app.text(&("word ".repeat(100) + "\nlast")).unwrap();
+    app.current_mut().unwrap().doc.place(0, false);
+    draw(&mut app);
+    key(&mut app, NamedKey::ArrowDown, ModifiersState::empty());
+    let down = app.current().unwrap().doc.cursor;
+    assert!(down > 0 && app.current().unwrap().doc.row() == 0);
+    key(&mut app, NamedKey::ArrowUp, ModifiersState::empty());
+    assert_eq!(app.current().unwrap().doc.cursor, 0);
+
+    app.action(Action::Toggled(ElementId(42), true)).unwrap();
+    app.action(Action::Activated(ElementId(5))).unwrap();
+    app.action(Action::Activated(ElementId(2))).unwrap();
+    draw(&mut app);
+    let press = |app: &mut Notes, keys: &str| {
+        for c in keys.chars() {
+            app.key(
+                &NativeKey::Character(c.to_string().into()),
+                ModifiersState::empty(),
+            )
+            .unwrap();
+            draw(app);
+        }
+        (
+            app.current().unwrap().doc.row(),
+            app.current().unwrap().doc.cursor,
+        )
+    };
+    assert_eq!(press(&mut app, "gj"), (0, down));
+    let (_, twice) = press(&mut app, "gj");
+    assert!(twice > down);
+    assert_eq!(press(&mut app, "2gk"), (0, 0));
+    assert_eq!(press(&mut app, "j").0, 1);
+    assert_eq!(press(&mut app, "k"), (0, 0));
+    press(&mut app, "vgj");
+    let doc = &app.current().unwrap().doc;
+    assert_eq!((doc.anchor, doc.cursor), (0, down + 1));
+    press(&mut app, "d");
+    assert!(app.current().unwrap().doc.text.starts_with("ord "));
+}
+
+#[test]
+fn links_only_reach_the_web_or_existing_files() {
+    use super::markdown::Link;
+    let (dir, mut app) = app();
+    let path = dir.path().join("index.md");
+    std::fs::write(&path, "x").unwrap();
+    std::fs::write(dir.path().join("other page.md"), "y").unwrap();
+    app.open_file(&path).unwrap();
+    assert_eq!(
+        app.link_target("https://example.com/a?b#c"),
+        Ok(Link::Web("https://example.com/a?b#c".into()))
+    );
+    assert_eq!(
+        app.link_target("other%20page.md#part"),
+        Ok(Link::File(dir.path().join("other page.md")))
+    );
+    for target in [
+        "missing.md",
+        "#heading",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "",
+    ] {
+        assert!(app.link_target(target).is_err(), "{target}");
+    }
+    app.create().unwrap();
+    assert!(app.link_target("index.md").is_err());
+}
+
+#[path = "render_tests.rs"]
+mod render_tests;

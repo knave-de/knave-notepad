@@ -2,7 +2,7 @@
 
 ![Notes library and editor](docs/images/notes.png)
 
-**knave-notepad** is a plain-text document editor built with
+**knave-notepad** is a markdown and plain-text editor built with
 [Knave UI](https://github.com/knave-de/knave-ui). Its package and binary are
 `knave-notepad`; its window and desktop launcher are named **Notes**.
 
@@ -42,6 +42,34 @@ and `BUILDINFO`. Unknown flags exit with status 2.
 `commit`, `knave_core` (the knave-de/knave tag or rev every `knave-*` git crate
 resolves to, or `none`), `knave_ui`, `target`, `distro`, `distro_version`.
 `scripts/check-release-package.sh` smoke-tests packaging, install and uninstall.
+
+## Markdown
+
+Library notes and markdown files (`.md`, `.markdown`, `.mdown`, `.mdwn`, `.mkd`,
+`.mkdn`, `.mdx`) are formatted as you type. The text on disk is always exactly what
+you typed.
+
+- Symbols such as `#` and `**` are hidden, and appear again where the cursor or
+  selection touches them. A heading shows its `#` from anywhere on its line; a code
+  block shows its fences from anywhere inside it.
+- Headings, bold, italic, strikethrough, inline code, code blocks, quotes, lists,
+  checkboxes, links, and divider lines are drawn. Click a checkbox to toggle it.
+- Ctrl+click opens a link. Web and mail links open in the desktop's default app;
+  links to existing files open in Notes. Other kinds of link do not open.
+- Tables are drawn with aligned columns, and symbols inside a cell appear while the
+  cursor touches them. The `---` row under the header shows only while the cursor is
+  on it. Images stay as source. JSX, imports, and exports in `.mdx` files are shown
+  as code.
+- The line number, word wrap, current-line, and visible whitespace settings apply as
+  they do in plain text. With word wrap on, wide tables wrap inside their cells; with
+  it off, long lines and tables scroll sideways.
+- Tab and Library titles leave out the symbols too.
+- **Show Markdown Source** in the **…** menu switches the current document to plain
+  text, and **Render Markdown** switches it back.
+- Documents over 1 MiB open as plain text to keep typing fast; the status bar says so.
+  **Render Markdown** formats them anyway.
+
+Other files open as plain text. `src/filetype.rs` maps filenames to document types.
 
 ## Editing
 
@@ -108,7 +136,8 @@ Deletes, changes, and `p`/`P` use Vim's shared registers. Ctrl+Shift+C/X copy
 or cut the selection, and Ctrl+Shift+V pastes from the system clipboard in
 Insert mode. `/` and `?` open the app's literal search. Enter searches,
 then `n`/`N` repeat. The command bar supports `:w`, `:q`, `:wq`, `:x`, `:e <path>`,
-`:123` to jump to a line, and these `:set` options:
+`:123` to jump to a line. `j` and `k` move by lines of the file; `gj` and `gk` move by
+visible rows of a wrapped line. These `:set` options are available:
 
 - `nu`/`nonu`, `rnu`/`nornu`
 - `et`/`noet` (spaces/tabs)
@@ -149,11 +178,18 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo build --locked
 ```
 
-Tests cover document navigation, Unicode graphemes, newlines/indentation,
+Tests cover markdown parsing and layout, document navigation, Unicode graphemes, newlines/indentation,
 selection and clipboard hooks, undo/redo, large documents, viewport rendering,
 relative numbers, scrolling, tab order/lifecycle, modal history and registers,
 commands, per-note storage, shared buffers, safe writes, conflict handling, and
 crash recovery.
+
+Two ignored tests check the markdown view with its real fonts and need a wgpu adapter
+(software Vulkan works). Set `KNAVE_NOTEPAD_RENDER_DIR` to save the frames they draw:
+
+```sh
+cargo test --locked -- --ignored --nocapture render_tests
+```
 
 The app-local host is adapted from knave-app to expose native input and custom
 paint hooks; see [source notes](src/host/README.md). Widgets, display commands,

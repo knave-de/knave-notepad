@@ -63,6 +63,8 @@ pub trait Application {
     fn resize(&mut self, _size: [f32; 2]) -> AppResult {
         Ok(())
     }
+    /// Update app-owned text layout, so the next event sees current positions.
+    fn layout(&mut self, _text: &mut dyn TextMeasurer) {}
     fn editor_ime_cursor(&self) -> Option<knave_ui::Rect> {
         None
     }
@@ -762,6 +764,7 @@ impl<A: Application> Host<A> {
             eprintln!("resize: {error}");
         }
         gpu.layout(self.app.scene());
+        self.app.layout(&mut gpu.painter);
         let scene = self.app.scene();
         let needs_frame = scene.needs_frame();
         let cursor = scene.cursor();

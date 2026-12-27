@@ -24,6 +24,7 @@ pub struct VimEditor {
     buffer: EditBuffer<EmptyInfo>,
     group: CursorGroupId,
     clipboard_copy: Option<String>,
+    screen_motion: Option<isize>,
     store: Rc<RefCell<Store<EmptyInfo>>>,
 }
 impl VimEditor {
@@ -40,6 +41,7 @@ impl VimEditor {
             buffer,
             group,
             clipboard_copy: None,
+            screen_motion: None,
             store,
         }
     }
@@ -120,6 +122,16 @@ impl VimEditor {
         let mut error = None;
         while let Some((action, ctx)) = self.machine.pop() {
             match action {
+                Action::Editor(EditorAction::Edit(
+                    ref edit,
+                    EditTarget::Motion(MoveType::ScreenLine(ref direction), ref count),
+                )) if matches!(ctx.resolve(edit), EditAction::Motion) => {
+                    let count = isize::try_from(ctx.resolve(count)).unwrap_or(isize::MAX);
+                    self.screen_motion = Some(match direction {
+                        MoveDir1D::Next => count,
+                        MoveDir1D::Previous => -count,
+                    });
+                }
                 Action::Editor(action) => {
                     let mut store = self.store.borrow_mut();
                     let copy = matches!(
@@ -172,6 +184,14 @@ impl VimEditor {
             }
         }
         error.map_or(Ok(()), Err)
+    }
+    /// Rows to move for `gj` and `gk`, which only the app's layout can resolve.
+    pub fn take_screen_motion(&mut self) -> Option<isize> {
+        self.screen_motion.take()
+    }
+    /// The character the cursor is on, rather than the end of a selection.
+    pub fn leader(&mut self, text: &str) -> usize {
+        byte_from_cursor(text, &self.buffer.get_leader(self.group))
     }
     pub fn take_clipboard_copy(&mut self) -> Option<String> {
         self.clipboard_copy.take()
