@@ -3,7 +3,7 @@ use crate::{
     editor::{Document, columns},
     file_document::{FileDocument, SaveError},
     filetype::FileType,
-    host::Application,
+    ipc,
     library_preview::{Preview, Previews},
     live::{Env, LiveView},
     paint::{self, Metrics},
@@ -12,20 +12,22 @@ use crate::{
     vim::VimEditor,
 };
 mod files;
+mod host;
 mod markdown;
 mod window;
 
 use crossterm::event::{KeyCode, KeyModifiers as ModalModifiers};
-use knave_ui::{DisplayList, Rect, TextAlign, toolkit::*};
+use knave_app::{KeyEvent, WindowKey};
+use knave_ui::{DisplayCommand, Rect, TextAlign, toolkit::*};
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
 use window::{ViewPosition, WindowView};
-use winit::keyboard::{Key as NativeKey, ModifiersState, NamedKey};
 
 const EDITOR: ElementId = ElementId(20);
 const STRIP: ElementId = ElementId(19);
@@ -80,11 +82,16 @@ enum FilePrompt {
 }
 
 pub struct Notes {
+    /// Dropped before `storage`, so its socket is gone before the data lock is released.
+    server: Option<ipc::Server>,
+    incoming: Option<Receiver<Vec<PathBuf>>>,
+    opening: HashMap<u64, Vec<PathBuf>>,
     storage: Storage,
     view: WindowView,
     window: u64,
     windows: HashMap<u64, WindowView>,
     generation: u64,
+    drawn_generation: u64,
     shared_text: HashMap<String, (u64, String)>,
     book: Notebook,
     previews: Previews,
@@ -126,7 +133,7 @@ fn icon_button(id: u64, asset: &str, name: &str) -> Element {
 }
 
 fn paint_icon(
-    list: &mut DisplayList,
+    list: &mut Vec<DisplayCommand>,
     name: &str,
     variant: IconVariant,
     bounds: Rect,
@@ -134,7 +141,7 @@ fn paint_icon(
     clip: Rect,
 ) {
     let icon = TablerIcon::named(name, variant).expect("bundled Notepad icon");
-    list.commands.push(knave_ui::DisplayCommand::Image {
+    list.push(DisplayCommand::Image {
         bounds,
         image: icon.image(color),
         style: knave_ui::ImageStyle::default(),
@@ -258,11 +265,15 @@ impl Notes {
     pub fn new(storage: Storage) -> AppResult<Self> {
         let (book, settings) = storage.load_library()?;
         let mut app = Self {
+            server: None,
+            incoming: None,
+            opening: HashMap::new(),
             storage,
             view: WindowView::new()?,
             window: 0,
             windows: HashMap::new(),
             generation: 0,
+            drawn_generation: 0,
             shared_text: HashMap::new(),
             book,
             previews: Previews::default(),
@@ -366,14 +377,6 @@ impl Notes {
             Some(view) => view,
             None => WindowView::new()?,
         };
-        // Theme updates reach only the active scene; carry the full policy and
-        // theme CSS so every window matches the configured desktop theme.
-        let policy = self.view.scene.theme_policy();
-        let theme_css = self.view.scene.user_theme_stylesheet();
-        if next.scene.theme_policy() != policy || next.scene.user_theme_stylesheet() != theme_css {
-            next.scene
-                .set_theme_policy_stylesheets(policy, "", theme_css)?;
-        }
         let positions = self
             .book
             .tabs
@@ -400,8 +403,10 @@ impl Notes {
                     .restore(tab);
             }
         }
+        // A new window has no header row yet. Rebuild only when needed: windows are
+        // activated in turn, and each rebuild redraws the window.
         if self.view.seen_generation != self.generation
-            || self.view.scene.widget(ElementId(2)).is_none()
+            || self.view.scene.widget(ElementId(1)).is_none()
         {
             self.view.seen_generation = self.generation;
             self.rebuild()?;
@@ -1634,7 +1639,7 @@ impl Notes {
         }
         Ok(())
     }
-    fn paint_tabs(&mut self, list: &mut DisplayList) {
+    fn paint_tabs(&mut self, list: &mut Vec<DisplayCommand>) {
         let palette = paint::Palette::from_scene(&self.view.scene);
         let Some(area) = self.view.scene.bounds(STRIP) else {
             return;
@@ -1787,39 +1792,7 @@ impl Notes {
         }
     }
 }
-impl Application for Notes {
-    fn shutdown(&mut self) -> AppResult {
-        if let Some(recovery) = &self.recovery {
-            recovery.end_session()?;
-        }
-        Ok(())
-    }
-
-    fn activate_window(&mut self, id: u64) -> AppResult {
-        self.switch_window(id)
-    }
-
-    fn open_window_files(&mut self, paths: &[PathBuf]) -> AppResult {
-        for path in paths {
-            self.open_cli_file(path)?;
-        }
-        Ok(())
-    }
-
-    fn window_removed(&mut self, id: u64) {
-        self.forget_window(id);
-    }
-
-    fn document_generation(&self) -> u64 {
-        self.generation
-    }
-
-    fn modifiers_changed(&mut self, modifiers: ModifiersState) {
-        self.view.modifiers = modifiers;
-    }
-    fn scene(&mut self) -> &mut Scene {
-        &mut self.view.scene
-    }
+impl Notes {
     fn resize(&mut self, size: [f32; 2]) -> AppResult {
         let changed =
             ((self.view.size[0] - 32.0) / 220.0).floor() != ((size[0] - 32.0) / 220.0).floor();
@@ -1832,10 +1805,7 @@ impl Application for Notes {
         }
         Ok(())
     }
-    fn layout(&mut self, measure: &mut dyn TextMeasurer) {
-        self.layout_markdown(measure);
-    }
-    fn paint(&mut self, list: &mut DisplayList, measure: &mut dyn TextMeasurer) {
+    fn paint_content(&mut self, list: &mut Vec<DisplayCommand>, measure: &mut dyn TextMeasurer) {
         if self.view.page != Page::Settings {
             self.paint_tabs(list);
         }
@@ -1860,10 +1830,7 @@ impl Application for Notes {
             );
         }
     }
-    fn effects(&mut self) -> Vec<Action> {
-        std::mem::take(&mut self.view.effects)
-    }
-    fn close_requested(&mut self) -> AppResult<bool> {
+    fn request_close(&mut self) -> AppResult<bool> {
         self.save();
         self.refresh_status()?;
         if self.save_error.is_some() {
@@ -1872,10 +1839,6 @@ impl Application for Notes {
         self.view.closing = true;
         self.view.save_all = false;
         self.close_progress()
-    }
-
-    fn take_exit_request(&mut self) -> bool {
-        std::mem::take(&mut self.view.exit_requested)
     }
 
     fn next_checkpoint(&self) -> Option<Instant> {
@@ -1942,11 +1905,7 @@ impl Application for Notes {
                 .caret(&tab.doc, self.settings.tab_width as usize),
         )
     }
-    fn clipboard_error(&mut self, error: &dyn std::error::Error) {
-        self.view.message = Some(format!("Clipboard: {error}"));
-        let _ = self.refresh_status();
-    }
-    fn action(&mut self, action: Action) -> AppResult {
+    fn on_action(&mut self, action: Action) -> AppResult {
         match action {
             Action::Activated(id) => match id.0 {
                 2 if self.view.page == Page::Settings => self.leave_settings()?,
@@ -2253,7 +2212,7 @@ impl Application for Notes {
         }
         Ok(())
     }
-    fn input(&mut self, input: &Input) -> AppResult<bool> {
+    fn on_input(&mut self, input: &Input) -> AppResult<bool> {
         if self.view.file_prompt.is_some() || !self.recoverable.is_empty() {
             return Ok(false);
         }
@@ -2263,23 +2222,11 @@ impl Application for Notes {
                 self.view.scroll_drag = false;
                 self.view.horizontal_drag = false;
                 self.view.preedit.clear();
-                self.view.modifiers = ModifiersState::empty();
+                self.view.modifiers = KeyModifiers::default();
                 return Ok(false);
             }
             Input::Key { modifiers, .. } => {
-                self.view.modifiers = ModifiersState::empty();
-                if modifiers.shift {
-                    self.view.modifiers |= ModifiersState::SHIFT;
-                }
-                if modifiers.control {
-                    self.view.modifiers |= ModifiersState::CONTROL;
-                }
-                if modifiers.alt {
-                    self.view.modifiers |= ModifiersState::ALT;
-                }
-                if modifiers.logo {
-                    self.view.modifiers |= ModifiersState::SUPER;
-                }
+                self.view.modifiers = *modifiers;
                 if self.view.page == Page::Editor && self.view.focused {
                     return Ok(true);
                 }
@@ -2372,7 +2319,7 @@ impl Application for Notes {
                 self.view.last_click = Some((Instant::now(), *p, clicks));
                 let metrics = self.view.metrics;
                 let width = self.settings.tab_width as usize;
-                let extend = self.view.modifiers.shift_key();
+                let extend = self.view.modifiers.shift;
                 self.view.gutter_drag = if rendered {
                     self.view.live.in_gutter(*p)
                 } else {
@@ -2532,7 +2479,7 @@ impl Application for Notes {
                     .is_some_and(|r| paint::contains(r, *position))
                 {
                     let metrics = self.view.metrics;
-                    let horizontal = self.view.modifiers.shift_key();
+                    let horizontal = self.view.modifiers.shift;
                     let width = self.settings.tab_width as usize;
                     let rendered = self.rendered();
                     if rendered {
@@ -2585,7 +2532,7 @@ impl Application for Notes {
                 if let Some(tab) = self.current_mut() {
                     tab.doc.break_group();
                 }
-                self.text(text)?;
+                self.insert_text(text)?;
                 if let Some(tab) = self.current_mut() {
                     tab.doc.break_group();
                 }
@@ -2595,19 +2542,25 @@ impl Application for Notes {
         }
         Ok(false)
     }
-    fn key(&mut self, key: &NativeKey, modifiers: ModifiersState) -> AppResult<bool> {
+    fn on_key(&mut self, event: &KeyEvent) -> AppResult<bool> {
         if self.view.file_prompt.is_some() || !self.recoverable.is_empty() {
             return Ok(false);
         }
+        let (key, modifiers) = (event.key, event.modifiers);
+        // `Key` is lowercase; the event text keeps case and layout symbols.
+        let typed = match key {
+            Key::Character(c) => Some(event.text.clone().unwrap_or_else(|| c.to_string())),
+            _ => None,
+        };
         self.view.modifiers = modifiers;
-        if self.view.page == Page::Settings && matches!(key, NativeKey::Named(NamedKey::Escape)) {
+        if self.view.page == Page::Settings && matches!(key, Key::Escape) {
             self.leave_settings()?;
             return Ok(true);
         }
-        let control = modifiers.control_key() || modifiers.super_key();
-        let shift = modifiers.shift_key();
+        let control = modifiers.control || modifiers.logo;
+        let shift = modifiers.shift;
         if control {
-            if let NativeKey::Character(c) = key {
+            if let Some(c) = &typed {
                 match c.to_lowercase().as_str() {
                     "n" | "t" => {
                         self.create()?;
@@ -2671,31 +2624,26 @@ impl Application for Notes {
                     _ => {}
                 }
             }
-            if matches!(
-                key,
-                NativeKey::Named(NamedKey::Tab | NamedKey::PageDown | NamedKey::PageUp)
-            ) {
-                self.switch_tab(
-                    if shift || matches!(key, NativeKey::Named(NamedKey::PageUp)) {
-                        -1
-                    } else {
-                        1
-                    },
-                )?;
+            if matches!(key, Key::Tab | Key::PageDown | Key::PageUp) {
+                self.switch_tab(if shift || matches!(key, Key::PageUp) {
+                    -1
+                } else {
+                    1
+                })?;
                 return Ok(true);
             }
         }
         if self.view.page != Page::Editor {
             return Ok(false);
         }
-        if matches!(key, NativeKey::Named(NamedKey::Escape)) && self.view.command_open {
+        if matches!(key, Key::Escape) && self.view.command_open {
             self.view.command_open = false;
             self.view.command.clear();
             self.rebuild()?;
             self.focus_editor()?;
             return Ok(true);
         }
-        if matches!(key, NativeKey::Named(NamedKey::Escape)) && self.view.find_open {
+        if matches!(key, Key::Escape) && self.view.find_open {
             self.view.find_open = false;
             self.rebuild()?;
             self.focus_editor()?;
@@ -2706,7 +2654,7 @@ impl Application for Notes {
         }
         self.view.message = None;
         let vim = self.settings.vim;
-        if control && let NativeKey::Character(c) = key {
+        if control && let Some(c) = &typed {
             let c = c.to_lowercase();
             let clipboard = !vim || shift;
             if clipboard && matches!(c.as_str(), "c" | "x" | "v") {
@@ -2753,7 +2701,7 @@ impl Application for Notes {
                 .and_then(|t| t.vim.as_ref())
                 .is_some_and(|v| v.mode() == modalkit::env::vim::VimMode::Normal)
             && !control
-            && let NativeKey::Character(c) = key
+            && let Some(c) = &typed
         {
             match c.as_str() {
                 "/" | "?" => {
@@ -2784,11 +2732,11 @@ impl Application for Notes {
                 .current()
                 .and_then(|t| t.vim.as_ref())
                 .is_some_and(VimEditor::insert_mode);
-            if insert && matches!(key, NativeKey::Named(NamedKey::Tab | NamedKey::Enter)) {
+            if insert && matches!(key, Key::Tab | Key::Enter) {
                 let selected = !self.current().unwrap().doc.selection().is_empty();
                 if shift || selected {
                     let tab = self.current_mut().unwrap();
-                    if matches!(key, NativeKey::Named(NamedKey::Tab)) {
+                    if matches!(key, Key::Tab) {
                         tab.doc.indent(shift, &settings);
                     } else {
                         tab.doc.newline(&settings);
@@ -2797,7 +2745,7 @@ impl Application for Notes {
                     self.changed()?;
                 } else {
                     let doc = &self.current().unwrap().doc;
-                    let newline = matches!(key, NativeKey::Named(NamedKey::Enter));
+                    let newline = matches!(key, Key::Enter);
                     let value = if newline {
                         let indent: String = if settings.auto_indent {
                             doc.text[doc.start(doc.row())..doc.cursor]
@@ -2841,7 +2789,7 @@ impl Application for Notes {
                 return Ok(true);
             }
             if insert && !self.current().unwrap().doc.selection().is_empty() {
-                if let NativeKey::Character(c) = key
+                if let Some(c) = &typed
                     && !control
                 {
                     self.current_mut().unwrap().doc.insert(c, true);
@@ -2849,10 +2797,7 @@ impl Application for Notes {
                     self.changed()?;
                     return Ok(true);
                 }
-                if matches!(
-                    key,
-                    NativeKey::Named(NamedKey::Backspace | NamedKey::Delete)
-                ) {
+                if matches!(key, Key::Backspace | Key::Delete) {
                     self.current_mut()
                         .unwrap()
                         .doc
@@ -2863,26 +2808,27 @@ impl Application for Notes {
                 }
             }
             let code = match key {
-                NativeKey::Character(c) if c.chars().count() == 1 => {
-                    KeyCode::Char(c.chars().next().unwrap())
+                Key::Character(c) => {
+                    let mut typed = typed.iter().flat_map(|typed| typed.chars());
+                    match (typed.next(), typed.next()) {
+                        (typed, None) => KeyCode::Char(typed.unwrap_or(c)),
+                        _ => return Ok(true),
+                    }
                 }
-                NativeKey::Named(n) => match n {
-                    NamedKey::Escape => KeyCode::Esc,
-                    NamedKey::Enter => KeyCode::Enter,
-                    NamedKey::Tab => KeyCode::Tab,
-                    NamedKey::Space => KeyCode::Char(' '),
-                    NamedKey::ArrowLeft => KeyCode::Left,
-                    NamedKey::ArrowRight => KeyCode::Right,
-                    NamedKey::ArrowUp => KeyCode::Up,
-                    NamedKey::ArrowDown => KeyCode::Down,
-                    NamedKey::Home => KeyCode::Home,
-                    NamedKey::End => KeyCode::End,
-                    NamedKey::Backspace => KeyCode::Backspace,
-                    NamedKey::Delete => KeyCode::Delete,
-                    NamedKey::PageUp => KeyCode::PageUp,
-                    NamedKey::PageDown => KeyCode::PageDown,
-                    _ => return Ok(true),
-                },
+                Key::Escape => KeyCode::Esc,
+                Key::Enter => KeyCode::Enter,
+                Key::Tab => KeyCode::Tab,
+                Key::Space => KeyCode::Char(' '),
+                Key::Left => KeyCode::Left,
+                Key::Right => KeyCode::Right,
+                Key::Up => KeyCode::Up,
+                Key::Down => KeyCode::Down,
+                Key::Home => KeyCode::Home,
+                Key::End => KeyCode::End,
+                Key::Backspace => KeyCode::Backspace,
+                Key::Delete => KeyCode::Delete,
+                Key::PageUp => KeyCode::PageUp,
+                Key::PageDown => KeyCode::PageDown,
                 _ => return Ok(true),
             };
             let mut mods = ModalModifiers::NONE;
@@ -2892,7 +2838,7 @@ impl Application for Notes {
             if shift {
                 mods |= ModalModifiers::SHIFT;
             }
-            if modifiers.alt_key() {
+            if modifiers.alt {
                 mods |= ModalModifiers::ALT;
             }
             let result = self
@@ -2905,54 +2851,44 @@ impl Application for Notes {
             self.sync_vim(result)?;
             return Ok(true);
         }
-        if let NativeKey::Named(named) = key {
-            let page = self.view.live.page();
-            let delta = match named {
-                NamedKey::ArrowUp => -1,
-                NamedKey::ArrowDown => 1,
-                NamedKey::PageUp => -page,
-                NamedKey::PageDown => page,
-                _ => 0,
-            };
-            if delta != 0 && self.markdown_vertical(delta, shift) {
-                self.changed()?;
-                return Ok(true);
-            }
+        let page = self.view.live.page();
+        let delta = match key {
+            Key::Up => -1,
+            Key::Down => 1,
+            Key::PageUp => -page,
+            Key::PageDown => page,
+            _ => 0,
+        };
+        if delta != 0 && self.markdown_vertical(delta, shift) {
+            self.changed()?;
+            return Ok(true);
         }
         let metrics = self.view.metrics;
         let doc = &mut self.current_mut().unwrap().doc;
         match key {
-            NativeKey::Named(n) => match n {
-                NamedKey::Enter => doc.newline(&settings),
-                NamedKey::Tab => doc.indent(shift, &settings),
-                NamedKey::Backspace => doc.delete(false, control, &settings),
-                NamedKey::Delete => doc.delete(true, control, &settings),
-                NamedKey::ArrowLeft => doc.horizontal(false, control, shift),
-                NamedKey::ArrowRight => doc.horizontal(true, control, shift),
-                NamedKey::ArrowUp => metrics.vertical(doc, -1, shift, settings.tab_width as usize),
-                NamedKey::ArrowDown => metrics.vertical(doc, 1, shift, settings.tab_width as usize),
-                NamedKey::PageUp => {
-                    metrics.vertical(doc, -rows, shift, settings.tab_width as usize)
-                }
-                NamedKey::PageDown => {
-                    metrics.vertical(doc, rows, shift, settings.tab_width as usize)
-                }
-                NamedKey::Home => doc.home(false, control, shift),
-                NamedKey::End => doc.home(true, control, shift),
-                NamedKey::Insert => doc.overwrite = !doc.overwrite,
-                NamedKey::Escape => {
-                    doc.anchor = doc.cursor;
-                }
-                NamedKey::Space => return Ok(false),
-                _ => return Ok(false),
-            },
-            NativeKey::Character(_) => return Ok(control || modifiers.alt_key()),
+            Key::Enter => doc.newline(&settings),
+            Key::Tab => doc.indent(shift, &settings),
+            Key::Backspace => doc.delete(false, control, &settings),
+            Key::Delete => doc.delete(true, control, &settings),
+            Key::Left => doc.horizontal(false, control, shift),
+            Key::Right => doc.horizontal(true, control, shift),
+            Key::Up => metrics.vertical(doc, -1, shift, settings.tab_width as usize),
+            Key::Down => metrics.vertical(doc, 1, shift, settings.tab_width as usize),
+            Key::PageUp => metrics.vertical(doc, -rows, shift, settings.tab_width as usize),
+            Key::PageDown => metrics.vertical(doc, rows, shift, settings.tab_width as usize),
+            Key::Home => doc.home(false, control, shift),
+            Key::End => doc.home(true, control, shift),
+            Key::Insert => doc.overwrite = !doc.overwrite,
+            Key::Escape => {
+                doc.anchor = doc.cursor;
+            }
+            Key::Character(_) => return Ok(control || modifiers.alt),
             _ => return Ok(false),
         }
         self.changed()?;
         Ok(true)
     }
-    fn text(&mut self, text: &str) -> AppResult<bool> {
+    fn insert_text(&mut self, text: &str) -> AppResult<bool> {
         if self.view.file_prompt.is_some() || !self.recoverable.is_empty() {
             return Ok(false);
         }

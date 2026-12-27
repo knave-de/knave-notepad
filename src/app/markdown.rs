@@ -86,7 +86,7 @@ impl Notes {
         true
     }
 
-    pub(super) fn paint_markdown(&mut self, list: &mut DisplayList) {
+    pub(super) fn paint_markdown(&mut self, list: &mut Vec<DisplayCommand>) {
         let palette = self.markdown_palette();
         if let Some(tab) = self.view.active.as_ref().and_then(|id| self.tabs.get(id)) {
             let block_cursor = tab.vim.as_ref().is_some_and(|vim| !vim.insert_mode());
@@ -198,7 +198,7 @@ impl Notes {
         let Some(tab) = self.current() else {
             return Ok(false);
         };
-        if self.view.modifiers.control_key() || self.view.modifiers.super_key() {
+        if self.view.modifiers.control || self.view.modifiers.logo {
             let Some(target) = self.view.live.link(&tab.doc, point).map(str::to_owned) else {
                 return Ok(false);
             };

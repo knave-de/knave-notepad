@@ -100,7 +100,7 @@ impl Document {
         self.cursor = self.boundary(cursor);
         self.anchor = self.boundary(anchor);
     }
-    fn boundary(&self, mut byte: usize) -> usize {
+    pub fn boundary(&self, mut byte: usize) -> usize {
         byte = byte.min(self.text.len());
         while !self.text.is_char_boundary(byte) {
             byte -= 1;

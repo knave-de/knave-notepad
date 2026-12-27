@@ -131,11 +131,7 @@ impl Harness {
         self.sync();
     }
     fn commands(&mut self) -> Vec<DisplayCommand> {
-        let mut list = DisplayList {
-            revision: 0,
-            clear_color: Color::BACKGROUND,
-            commands: vec![],
-        };
+        let mut list = Vec::new();
         self.view.paint(
             &mut list,
             &self.doc,
@@ -143,7 +139,7 @@ impl Harness {
             PALETTE,
             (true, false, ""),
         );
-        list.commands
+        list
     }
     fn painted(&mut self) -> Vec<String> {
         self.commands()
@@ -506,4 +502,21 @@ fn line_numbers_and_line_settings_apply() {
     let before = shapes(&mut h, PALETTE.muted);
     h.settings.show_whitespace = true;
     assert_eq!(shapes(&mut h, PALETTE.muted), before + 1);
+}
+
+#[test]
+fn clicks_before_an_edit_is_laid_out_stay_inside_the_text() {
+    let mut h = Harness::new("- [ ] task é\n\nlong enough line", 0);
+    let caret = h.view.caret(&h.doc).unwrap();
+    h.doc = Document::new("é\né");
+    for y in 0..200 {
+        for x in (0..800).step_by(7) {
+            let point = [h.area.x + x as f32, caret.y + y as f32];
+            let byte = h.view.hit(&h.doc, point);
+            assert!(h.doc.text.is_char_boundary(byte));
+            assert_eq!(h.view.check(&h.doc, point), None);
+            h.view.link(&h.doc, point);
+        }
+    }
+    h.view.caret(&h.doc);
 }

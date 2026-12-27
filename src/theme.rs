@@ -2,7 +2,7 @@
 //!
 //! Notes renders the same effective scheme, contrast, chroma and named theme CSS
 //! as Knave surfaces, so it does not depend on a settings portal being present.
-use super::theme::{ThemeProvider, ThemeSelection};
+use knave_app::{ThemeProvider, ThemeSelection};
 use knave_config::{AppearanceConfig, ChromaPreference, ConfigDocument, Theme as Preference};
 use knave_ui::toolkit::{Chroma, Contrast, Theme, ThemePolicy, theme_file};
 use std::path::{Path, PathBuf};
@@ -67,10 +67,10 @@ fn selection(appearance: &AppearanceConfig, data: &Path) -> Result<ThemeSelectio
     let stylesheet = theme_file::load_css(&path)
         .map_err(|error| format!("{}: {error}", path.display()))?
         .unwrap_or_default();
-    Ok(ThemeSelection {
-        policy: ThemePolicy::new(scheme, contrast, chroma),
+    Ok(ThemeSelection::new(
+        ThemePolicy::new(scheme, contrast, chroma),
         stylesheet,
-    })
+    ))
 }
 
 fn scheme(effective: Preference) -> Theme {

@@ -11,8 +11,8 @@ use crate::{
 };
 use knave_ui::toolkit::{Caret, TextMeasurer};
 use knave_ui::{
-    Border, Color, CornerRadii, DisplayCommand, DisplayList, FontStyle, ImageStyle, Rect,
-    ShapePaint, TextAlign, TextSpan, TextStyle, TextWrap, Transform2D, UiImage,
+    Border, Color, CornerRadii, DisplayCommand, FontStyle, ImageStyle, Rect, ShapePaint, TextAlign,
+    TextSpan, TextStyle, TextWrap, Transform2D, UiImage,
 };
 use std::{collections::HashMap, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
@@ -1238,7 +1238,8 @@ impl LiveView {
     pub fn hit(&self, doc: &Document, point: [f32; 2]) -> usize {
         self.locate(doc, point)
             .map_or(doc.cursor, |(row, laid, x, y)| {
-                doc.start(row) + laid.hit(x, y)
+                // Events can arrive before an edit has been laid out.
+                doc.boundary(doc.start(row) + laid.hit(x, y))
             })
     }
     pub fn link(&self, doc: &Document, point: [f32; 2]) -> Option<&str> {
@@ -1269,7 +1270,9 @@ impl LiveView {
             target.width + 6.0,
             target.height + 6.0,
         );
-        contains(target, [x, y]).then(|| (doc.start(row) + check.byte, check.done))
+        let byte = doc.start(row) + check.byte;
+        let current = matches!(doc.text.as_bytes().get(byte), Some(b' ' | b'x' | b'X'));
+        (current && contains(target, [x, y])).then_some((byte, check.done))
     }
     fn check_rect(&self, laid: &Laid, check: &Check) -> Rect {
         let block = laid.prefix.as_ref().unwrap();
@@ -1382,7 +1385,7 @@ impl LiveView {
 
     pub fn paint(
         &mut self,
-        list: &mut DisplayList,
+        list: &mut Vec<DisplayCommand>,
         doc: &Document,
         settings: &Settings,
         palette: Palette,
@@ -1509,7 +1512,7 @@ impl LiveView {
                     }
                     for r in block.rects(range.clone()) {
                         let inset = (r.height * 0.12).round();
-                        list.commands.push(DisplayCommand::Shape {
+                        list.push(DisplayCommand::Shape {
                             bounds: place(Rect::new(
                                 block.x + r.x - 2.0,
                                 block.y + r.y + inset,
@@ -1578,7 +1581,7 @@ impl LiveView {
                     let range = block.text.display(under.start)..block.text.display(under.end);
                     recolor(&mut spans, range, palette.on_accent);
                 }
-                list.commands.push(DisplayCommand::RichText {
+                list.push(DisplayCommand::RichText {
                     bounds,
                     spans,
                     style: block.text.style.clone(),
@@ -1646,7 +1649,7 @@ impl LiveView {
                     radii: CornerRadii::uniform(4.0),
                     ..Default::default()
                 };
-                list.commands.push(DisplayCommand::Shape {
+                list.push(DisplayCommand::Shape {
                     bounds,
                     paint,
                     transform: Transform2D::IDENTITY,
@@ -1655,7 +1658,7 @@ impl LiveView {
                 if check.done
                     && let Some(image) = tick(&mut self.check, palette.on_accent)
                 {
-                    list.commands.push(DisplayCommand::Image {
+                    list.push(DisplayCommand::Image {
                         bounds,
                         image,
                         style: ImageStyle::default(),
