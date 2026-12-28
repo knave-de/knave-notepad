@@ -5,8 +5,7 @@ use crate::{
 };
 use knave_ui::toolkit::TextMeasurer;
 use knave_ui::{
-    Color, DisplayCommand, DisplayList, Rect, ShapePaint, TextAlign, TextStyle, TextWrap,
-    Transform2D,
+    Color, DisplayCommand, Rect, ShapePaint, TextAlign, TextStyle, TextWrap, Transform2D,
 };
 use unicode_segmentation::UnicodeSegmentation;
 /// Colors resolved from the scene, including desktop and user overrides.
@@ -62,11 +61,11 @@ impl Palette {
         }
     }
 }
-pub fn rect(list: &mut DisplayList, bounds: Rect, color: Color, clip: Rect) {
+pub fn rect(list: &mut Vec<DisplayCommand>, bounds: Rect, color: Color, clip: Rect) {
     if bounds.width <= 0.0 || bounds.height <= 0.0 {
         return;
     }
-    list.commands.push(DisplayCommand::Shape {
+    list.push(DisplayCommand::Shape {
         bounds,
         paint: ShapePaint::fill(color),
         transform: Transform2D::IDENTITY,
@@ -74,13 +73,13 @@ pub fn rect(list: &mut DisplayList, bounds: Rect, color: Color, clip: Rect) {
     });
 }
 pub fn text(
-    list: &mut DisplayList,
+    list: &mut Vec<DisplayCommand>,
     bounds: Rect,
     value: impl Into<String>,
     style: TextStyle,
     clip: Rect,
 ) {
-    list.commands.push(DisplayCommand::Text {
+    list.push(DisplayCommand::Text {
         bounds,
         text: value.into(),
         style,
@@ -266,7 +265,7 @@ impl Metrics {
     }
 }
 pub fn document(
-    list: &mut DisplayList,
+    list: &mut Vec<DisplayCommand>,
     measure: &mut dyn TextMeasurer,
     doc: &mut Document,
     settings: &Settings,

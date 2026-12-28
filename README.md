@@ -191,6 +191,7 @@ Two ignored tests check the markdown view with its real fonts and need a wgpu ad
 cargo test --locked -- --ignored --nocapture render_tests
 ```
 
-The app-local host is adapted from knave-app to expose native input and custom
-paint hooks; see [source notes](src/host/README.md). Widgets, display commands,
-font measurement, GPU rendering, clipboard, and IME hosting use Knave UI's stack.
+Notes runs on [knave-app](https://crates.io/crates/knave-app), which owns windows,
+input, clipboard, IME, GPU rendering, and live theme updates; `src/app/host.rs`
+connects it to the editor. Debug builds can write a rendered frame to a PNG for
+visual checks through knave-app's `KNAVE_APP_CAPTURE_REQUEST`.

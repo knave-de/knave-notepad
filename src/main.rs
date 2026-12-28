@@ -2,7 +2,6 @@ mod app;
 mod editor;
 mod file_document;
 mod filetype;
-mod host;
 mod ipc;
 mod library_preview;
 mod live;
@@ -10,6 +9,7 @@ mod markdown;
 mod paint;
 mod recovery;
 mod store;
+mod theme;
 mod vim;
 
 pub const DISPLAY_VERSION: &str = env!("KNAVE_DISPLAY_VERSION");
@@ -29,7 +29,7 @@ fn classify_args(args: &[std::ffi::OsString]) -> CliAction {
     }
 }
 
-pub use host::AppResult;
+pub use knave_app::AppResult;
 fn main() -> AppResult {
     let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match classify_args(&raw_args) {
@@ -72,7 +72,12 @@ fn main() -> AppResult {
         .unwrap_or(dirs.data_dir())
         .join("knave-notepad");
     notepad.set_recovery(recovery::Recovery::new(&state)?)?;
-    host::run("Notes", [1000.0, 720.0], notepad, server)
+    notepad.set_server(server);
+    let options = knave_app::WindowOptions::new("Notes", [1000.0, 720.0])
+        .min_size([640.0, 480.0])
+        .app_id("knave-notepad")
+        .theme_provider(std::sync::Arc::new(theme::KnaveConfigTheme));
+    knave_app::run_with_options(options, notepad)
 }
 
 #[cfg(test)]

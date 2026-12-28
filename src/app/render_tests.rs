@@ -28,7 +28,7 @@ impl Gpu {
         let size = [width as f32, height as f32];
         app.resize(size).unwrap();
         let mut list = app.view.scene.display_list(size, &mut self.painter).clone();
-        app.paint(&mut list, &mut self.painter);
+        app.paint_content(&mut list.commands, &mut self.painter);
         let extent = wgpu::Extent3d {
             width,
             height,
@@ -113,7 +113,7 @@ fn real_fonts_draw_and_position_the_sample() {
     let mut gpu = Gpu::new();
     let (_dir, mut app) = app();
     app.create().unwrap();
-    app.text(include_str!("sample.md")).unwrap();
+    app.insert_text(include_str!("sample.md")).unwrap();
     app.settings.word_wrap = true;
     let text = app.current().unwrap().doc.text.clone();
     let show = |app: &mut Notes, cursor: usize| {
@@ -136,9 +136,9 @@ fn real_fonts_draw_and_position_the_sample() {
         .place(text.find("Bread").unwrap(), true);
     gpu.frame(&mut app, [1000, 700], "selection.png");
     app.view.scene.set_theme(Theme::Dark).unwrap();
-    app.action(Action::Toggled(ElementId(42), true)).unwrap();
-    app.action(Action::Activated(ElementId(5))).unwrap();
-    app.action(Action::Activated(ElementId(2))).unwrap();
+    app.on_action(Action::Toggled(ElementId(42), true)).unwrap();
+    app.on_action(Action::Activated(ElementId(5))).unwrap();
+    app.on_action(Action::Activated(ElementId(2))).unwrap();
     app.settings.relative_numbers = true;
     show(&mut app, text.find("Partial").unwrap());
     gpu.frame(&mut app, [1000, 1260], "vim.png");
@@ -157,7 +157,7 @@ fn real_fonts_draw_and_position_the_sample() {
         }
         app.current_mut().unwrap().doc.place(byte, false);
         app.view.live.follow();
-        app.layout(&mut gpu.painter);
+        app.layout_markdown(&mut gpu.painter);
         let doc = &app.current().unwrap().doc;
         let caret = app.view.live.caret(doc).unwrap();
         let hit = app
@@ -188,7 +188,7 @@ fn typing_in_a_large_document_stays_fast() {
         let size = document.len();
         let (_dir, mut app) = app();
         app.create().unwrap();
-        app.text(&document).unwrap();
+        app.insert_text(&document).unwrap();
         let middle = app.current().unwrap().doc.lines() / 2;
         let start = app.current().unwrap().doc.start(middle);
         app.current_mut().unwrap().doc.place(start, false);
@@ -200,10 +200,10 @@ fn typing_in_a_large_document_stays_fast() {
         let mut layout = Duration::ZERO;
         for _ in 0..10 {
             let start = Instant::now();
-            app.text("x").unwrap();
+            app.insert_text("x").unwrap();
             edit += start.elapsed();
             let start = Instant::now();
-            app.layout(&mut gpu.painter);
+            app.layout_markdown(&mut gpu.painter);
             layout += start.elapsed();
         }
         println!(
