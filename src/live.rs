@@ -5,6 +5,7 @@
 //! offset into it. Only lines near the viewport are measured; the others use estimates.
 use crate::{
     editor::Document,
+    highlight::{self, Block as Code, Span},
     markdown::{self, Alignment, Analysis, Kind, Line, Shown},
     paint::{Palette, contains, rect},
     store::Settings,
@@ -42,6 +43,7 @@ pub struct Env<'a> {
     pub mdx: bool,
     pub area: Rect,
     pub settings: &'a Settings,
+    pub colors: &'a [Span],
     pub palette: Palette,
     /// Keep syntax as it is while a pointer selection is in progress.
     pub frozen: bool,
@@ -1057,6 +1059,17 @@ impl LiveView {
         env: &Env,
     ) {
         let mut edges = vec![part.start, part.end];
+        let colors = if line.kind == Kind::Code {
+            highlight::within(env.colors, &(start + part.start..start + part.end))
+        } else {
+            &[]
+        };
+        for color in colors {
+            edges.extend([
+                color.range.start.saturating_sub(start),
+                color.range.end - start,
+            ]);
+        }
         for range in line
             .spans
             .iter()
@@ -1082,7 +1095,12 @@ impl LiveView {
                 }
                 flags |= markdown::MUTED;
             }
-            let span = span(&text.style, flags, env);
+            let mut span = span(&text.style, flags, env);
+            if flags & markdown::MUTED == 0
+                && let Some(color) = colors.iter().find(|color| color.range.contains(&at))
+            {
+                span.color = Some(env.palette.syntax(color.role));
+            }
             let first = text.len();
             let tab_width = env.settings.tab_width as usize;
             text_run(text, &source[from..to], from, tab_width, &span);
@@ -1196,6 +1214,33 @@ impl LiveView {
             }
         }
         text
+    }
+
+    /// Code blocks in a language that can be colored. Empty unless `text` is laid out.
+    pub fn code(&self, text: &str) -> Vec<Code> {
+        if self.text != text {
+            return Vec::new();
+        }
+        let blocks = self.analysis.code.iter();
+        blocks
+            .filter_map(|block| {
+                // Snippets often leave out the tag that full PHP files start with.
+                let tagged = || {
+                    block
+                        .ranges
+                        .iter()
+                        .any(|range| text[range.clone()].contains("<?"))
+                };
+                let name = match block.language.as_str() {
+                    "php" if !tagged() => "php_only",
+                    name => name,
+                };
+                Some(Code {
+                    grammar: highlight::grammar(name)?,
+                    ranges: block.ranges.clone(),
+                })
+            })
+            .collect()
     }
 
     /// Cursor rectangle in window coordinates.

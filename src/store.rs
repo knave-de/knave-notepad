@@ -88,6 +88,8 @@ pub struct Settings {
     pub highlight_line: bool,
     pub show_whitespace: bool,
     pub word_wrap: bool,
+    /// Download a grammar when code in a new language is first shown.
+    pub download_grammars: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -102,6 +104,7 @@ impl Default for Settings {
             highlight_line: true,
             show_whitespace: false,
             word_wrap: false,
+            download_grammars: true,
         }
     }
 }

@@ -77,11 +77,29 @@ pub struct Cell {
     pub body: Range<usize>,
 }
 
+/// A code block that names its language.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CodeBlock {
+    pub language: String,
+    /// The code, without fences or the markers of a surrounding quote or list.
+    pub ranges: Vec<Range<usize>>,
+}
+
+/// The language from the text after an opening fence, such as `rust,ignore` or `{.python}`.
+fn language(info: &str) -> String {
+    info.trim_start_matches(['{', '.', ' '])
+        .split([' ', '\t', ',', '{', '}', ':'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
 #[derive(Default)]
 pub struct Analysis {
     pub lines: Vec<Line>,
     pub tables: Vec<Table>,
     pub links: Vec<(Range<usize>, String)>,
+    pub code: Vec<CodeBlock>,
 }
 
 struct Rows<'a> {
@@ -155,6 +173,8 @@ pub fn parse(text: &str, mdx: bool) -> Analysis {
     let mut info = vec![RowInfo::default(); count];
     let mut links: Vec<(Range<usize>, String)> = Vec::new();
     let mut tables = Vec::new();
+    let mut code: Vec<CodeBlock> = Vec::new();
+    let mut in_code = false;
     let mut open: Vec<Open> = Vec::new();
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
@@ -223,13 +243,27 @@ pub fn parse(text: &str, mdx: bool) -> Analysis {
                     }
                     Tag::CodeBlock(kind) => {
                         block(&mut lines, Kind::Code);
-                        if matches!(kind, CodeBlockKind::Fenced(_)) {
+                        if let CodeBlockKind::Fenced(info) = kind {
                             fences(&rows, &mut lines, &range);
+                            code.push(CodeBlock {
+                                language: language(&info),
+                                ranges: Vec::new(),
+                            });
+                            in_code = true;
                         }
                         continue;
                     }
-                    Tag::HtmlBlock | Tag::MetadataBlock(_) => {
+                    Tag::HtmlBlock => {
                         block(&mut lines, Kind::Code);
+                        continue;
+                    }
+                    Tag::MetadataBlock(_) => {
+                        block(&mut lines, Kind::Code);
+                        code.push(CodeBlock {
+                            language: "yaml".into(),
+                            ranges: Vec::new(),
+                        });
+                        in_code = true;
                         continue;
                     }
                     Tag::Table(alignments) => {
@@ -300,6 +334,12 @@ pub fn parse(text: &str, mdx: bool) -> Analysis {
                         .push(hide(part, range.clone()));
                 }
             }
+            Event::Text(_) if in_code => {
+                if let Some(block) = code.last_mut() {
+                    block.ranges.push(range);
+                }
+            }
+            Event::End(TagEnd::CodeBlock | TagEnd::MetadataBlock(_)) => in_code = false,
             Event::InlineHtml(_) => {
                 for (row, part) in rows.split(&range) {
                     lines[row].spans.push((part, MUTED));
@@ -333,6 +373,7 @@ pub fn parse(text: &str, mdx: bool) -> Analysis {
         lines,
         tables,
         links,
+        code,
     }
 }
 
@@ -849,5 +890,28 @@ mod tests {
                 start += source.len() + 1;
             }
         }
+    }
+
+    #[test]
+    fn code_blocks_name_their_language_and_skip_markers() {
+        let text = "---\na: 1\n---\n\n```rust,ignore\nfn\n```\n\n> - ~~~ {.Python}\n>   x\n>\n>   y\n>   ~~~\n\n```\nplain\n```\n\n    indented\n";
+        let code: Vec<(String, String)> = parse(text, false)
+            .code
+            .into_iter()
+            .map(|block| {
+                let joined = block.ranges.iter().map(|range| &text[range.clone()]);
+                (block.language, joined.collect())
+            })
+            .collect();
+        let expected = [
+            ("yaml", "a: 1\n"),
+            ("rust", "fn\n"),
+            ("python", "x\n\ny\n"),
+            ("", "plain\n"),
+        ];
+        assert_eq!(
+            code,
+            expected.map(|(language, code)| (language.into(), code.into()))
+        );
     }
 }

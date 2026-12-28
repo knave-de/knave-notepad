@@ -2,6 +2,7 @@ mod app;
 mod editor;
 mod file_document;
 mod filetype;
+mod highlight;
 mod ipc;
 mod library_preview;
 mod live;
@@ -73,6 +74,7 @@ fn main() -> AppResult {
         .join("knave-notepad");
     notepad.set_recovery(recovery::Recovery::new(&state)?)?;
     notepad.set_server(server);
+    notepad.set_grammars(dirs.cache_dir().join("knave-notepad/grammars"));
     let options = knave_app::WindowOptions::new("Notes", [1000.0, 720.0])
         .min_size([640.0, 480.0])
         .app_id("knave-notepad")

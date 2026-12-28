@@ -3,6 +3,7 @@ use crate::{
     editor::{Document, columns},
     file_document::{FileDocument, SaveError},
     filetype::FileType,
+    highlight::{Colors, Highlighter},
     ipc,
     library_preview::{Preview, Previews},
     live::{Env, LiveView},
@@ -12,6 +13,7 @@ use crate::{
     vim::VimEditor,
 };
 mod files;
+mod highlight;
 mod host;
 mod markdown;
 mod window;
@@ -58,6 +60,9 @@ struct Tab {
     vim: Option<VimEditor>,
     /// Overrides whether markdown is rendered; `None` follows the document.
     rendered: Option<bool>,
+    colors: Colors,
+    /// The document type `colors` was requested for.
+    colored: FileType,
 }
 impl Tab {
     fn new(doc: Document, vim: Option<VimEditor>) -> Self {
@@ -65,6 +70,8 @@ impl Tab {
             doc,
             vim,
             rendered: None,
+            colors: Colors::default(),
+            colored: FileType::Plain,
         }
     }
 }
@@ -92,6 +99,9 @@ pub struct Notes {
     windows: HashMap<u64, WindowView>,
     generation: u64,
     drawn_generation: u64,
+    grammars: Option<PathBuf>,
+    highlighter: Option<Highlighter>,
+    downloading: Vec<&'static str>,
     shared_text: HashMap<String, (u64, String)>,
     book: Notebook,
     previews: Previews,
@@ -274,6 +284,9 @@ impl Notes {
             windows: HashMap::new(),
             generation: 0,
             drawn_generation: 0,
+            grammars: None,
+            highlighter: None,
+            downloading: Vec::new(),
             shared_text: HashMap::new(),
             book,
             previews: Previews::default(),
@@ -487,7 +500,7 @@ impl Notes {
                 format!(" · {} selected", doc.selected().chars().count())
             };
             format!(
-                "{}    UTF-8 · {}    {indent}: {}    Ln {}, Col {}{selected}    {mode}{large}{path}",
+                "{}    UTF-8 · {}    {indent}: {}    Ln {}, Col {}{selected}    {mode}{large}{}{path}",
                 if let Some(file) = file {
                     if file.dirty(&doc.text) {
                         "Modified"
@@ -504,7 +517,8 @@ impl Notes {
                 file.map_or("LF", FileDocument::line_endings),
                 self.settings.tab_width,
                 doc.row() + 1,
-                doc.column(self.settings.tab_width as usize) + 1
+                doc.column(self.settings.tab_width as usize) + 1,
+                self.download_status()
             )
         } else {
             String::new()
@@ -1524,6 +1538,11 @@ impl Notes {
                 toggle(56, "Highlight current line", self.settings.highlight_line),
                 toggle(57, "Show spaces and tabs", self.settings.show_whitespace),
                 toggle(63, "Word wrap", self.settings.word_wrap),
+                toggle(
+                    64,
+                    "Download syntax colors for new languages",
+                    self.settings.download_grammars,
+                ),
                 label(
                     58,
                     "Tab indents. Shift+Tab unindents. Ctrl+Tab switches documents.",
@@ -1809,7 +1828,7 @@ impl Notes {
         if self.view.page != Page::Settings {
             self.paint_tabs(list);
         }
-        if self.layout_markdown(measure) {
+        if self.layout_document(measure) {
             self.paint_markdown(list);
             return;
         }
@@ -1823,6 +1842,7 @@ impl Notes {
                 list,
                 measure,
                 &mut tab.doc,
+                &tab.colors.spans,
                 &self.settings,
                 area,
                 (self.view.focused, normal, &self.view.preedit),
@@ -2196,6 +2216,7 @@ impl Notes {
                     55 => self.settings.auto_indent = value,
                     56 => self.settings.highlight_line = value,
                     57 => self.settings.show_whitespace = value,
+                    64 => self.set_download_grammars(value),
                     63 => {
                         self.settings.word_wrap = value;
                         for tab in self.tabs.values_mut() {

@@ -83,6 +83,7 @@ const PALETTE: Palette = Palette {
     selected: Color::rgba(5, 5, 5, 255),
     code: Color::rgba(6, 6, 6, 255),
     border: Color::rgba(7, 7, 7, 255),
+    syntax: [Color::rgba(8, 8, 8, 255); 7],
 };
 
 struct Harness {
@@ -92,6 +93,7 @@ struct Harness {
     area: Rect,
     frozen: bool,
     settings: Settings,
+    colors: Vec<Span>,
 }
 
 impl Harness {
@@ -110,6 +112,7 @@ impl Harness {
                 highlight_line: false,
                 ..Default::default()
             },
+            colors: Vec::new(),
         };
         harness.sync();
         harness
@@ -120,6 +123,7 @@ impl Harness {
             mdx: false,
             area: self.area,
             settings: &self.settings,
+            colors: &self.colors,
             palette: PALETTE,
             frozen: self.frozen,
         };
@@ -519,4 +523,39 @@ fn clicks_before_an_edit_is_laid_out_stay_inside_the_text() {
         }
     }
     h.view.caret(&h.doc);
+}
+
+#[test]
+fn code_gains_colors_without_moving_or_coloring_other_text() {
+    use crate::highlight::Role;
+    let text = "let\n\n> ```rs\n> let x\n> ```\n\n```\nlet\n```\n";
+    let mut h = Harness::new(text, 0);
+    let blocks = h.view.code(&h.doc.text);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].grammar.name, "rust");
+    let at = text.find("let x").unwrap();
+    assert_eq!(blocks[0].ranges[0].start, at);
+    let colored = |h: &mut Harness| -> Vec<String> {
+        h.commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                DisplayCommand::RichText { spans, .. } => Some(spans),
+                _ => None,
+            })
+            .flatten()
+            .filter(|span| span.color == Some(PALETTE.syntax[0]))
+            .map(|span| span.text)
+            .collect()
+    };
+    assert!(colored(&mut h).is_empty());
+    let heights: Vec<f32> = h.view.slots.iter().map(|slot| slot.height).collect();
+    h.colors = [0..3, at..at + 3]
+        .map(|range| Span {
+            range,
+            role: Role::Keyword,
+        })
+        .to_vec();
+    h.sync();
+    assert_eq!(colored(&mut h), ["let"]);
+    assert!(h.view.slots.iter().map(|slot| slot.height).eq(heights));
 }

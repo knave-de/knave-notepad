@@ -24,6 +24,10 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 blake3 = "1.8.7"
+tree-sitter = { version = "0.27.3", features = ["wasm"] }
+# Tree-sitter's WebAssembly engine; compiling grammars in parallel loads them faster.
+wasmtime = { version = "48", default-features = false, features = ["cranelift", "parallel-compilation", "runtime"] }
+ureq = "3"
 
 [dev-dependencies]
 knave-renderer = "0.0.6"
