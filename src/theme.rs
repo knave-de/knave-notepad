@@ -115,10 +115,9 @@ mod tests {
     }
 
     #[test]
-    fn system_and_dark_select_dark_and_light_selects_light() {
+    fn each_mode_selects_its_scheme() {
         let data = tempfile::tempdir().unwrap();
         for (preference, expected) in [
-            (Preference::System, Theme::Dark),
             (Preference::Dark, Theme::Dark),
             (Preference::Light, Theme::Light),
         ] {
@@ -157,7 +156,7 @@ mod tests {
             theme_name: "custom".into(),
             ..AppearanceConfig::default()
         };
-        // `system` resolves to dark, so it must load the dark variant.
+        // The default mode is dark.
         assert!(
             selection(&config, data.path())
                 .unwrap()
