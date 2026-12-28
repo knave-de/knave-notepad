@@ -7,8 +7,8 @@ description = "Notes — an autosaving, tabbed notebook for Knave"
 repository = "https://github.com/knave-de/knave-notepad"
 
 [dependencies]
-knave-app = "0.0.6"
-knave-ui = "0.0.6"
+knave-app = "0.0.7"
+knave-ui = "0.0.7"
 # Canonical layered Knave configuration; theme follows the desktop directly.
 knave-config = { git = "https://github.com/knave-de/knave.git", tag = "v0.0.2" }
 rustix = { version = "1", features = ["fs"] }
@@ -30,7 +30,7 @@ wasmtime = { version = "48", default-features = false, features = ["cranelift", 
 ureq = "3"
 
 [dev-dependencies]
-knave-renderer = "0.0.6"
+knave-renderer = "0.0.7"
 png = "0.18"
 pollster = "1.0.1"
 tempfile = "3"
