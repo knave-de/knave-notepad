@@ -1098,6 +1098,38 @@ fn host_routes_keys_text_clipboard_and_composition() {
 }
 
 #[test]
+fn vim_ctrl_v_pastes_in_insert_mode_and_stays_visual_block_in_normal_mode() {
+    use knave_app::{AppContext, Application};
+    let (_dir, mut app) = app();
+    let mut ctx = AppContext::headless([1000.0, 720.0], 1.0);
+    app.settings.vim = true;
+    app.create().unwrap();
+    ctx.clipboard_store("dictated".into()).unwrap();
+
+    // In Normal mode, Ctrl+V still belongs to Vim (Visual Block mode).
+    let ctrl_v = KeyEvent::new(Key::char('v'), true, false, CONTROL).text("v");
+    assert!(app.shortcut(&ctrl_v, &mut ctx).unwrap());
+    assert_eq!(
+        app.current().unwrap().vim.as_ref().unwrap().mode(),
+        modalkit::env::vim::VimMode::Visual
+    );
+    assert_eq!(app.current().unwrap().doc.text, "");
+
+    // Leave Visual mode, enter Insert mode, and verify Ctrl+V pastes from clipboard.
+    assert!(
+        app.shortcut(&KeyEvent::new(Key::Escape, true, false, NONE), &mut ctx)
+            .unwrap()
+    );
+    assert!(
+        app.shortcut(&KeyEvent::new(Key::char('i'), true, false, NONE).text("i"), &mut ctx)
+            .unwrap()
+    );
+    assert!(app.shortcut(&ctrl_v, &mut ctx).unwrap());
+    assert_eq!(app.current().unwrap().doc.text, "dictated");
+    assert!(app.current().unwrap().vim.as_ref().unwrap().insert_mode());
+}
+
+#[test]
 fn forwarded_files_open_in_their_own_window() {
     use knave_app::{AppContext, Application};
     let (dir, mut app) = app();
