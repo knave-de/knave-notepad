@@ -2677,7 +2677,12 @@ impl Notes {
         let vim = self.settings.vim;
         if control && let Some(c) = &typed {
             let c = c.to_lowercase();
-            let clipboard = !vim || shift;
+            let vim_insert_paste = c == "v"
+                && self
+                    .current()
+                    .and_then(|t| t.vim.as_ref())
+                    .is_some_and(VimEditor::insert_mode);
+            let clipboard = !vim || shift || vim_insert_paste;
             if clipboard && matches!(c.as_str(), "c" | "x" | "v") {
                 if c == "v" {
                     self.view.effects.push(Action::RequestPaste(EDITOR));
