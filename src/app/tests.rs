@@ -1121,8 +1121,11 @@ fn vim_ctrl_v_pastes_in_insert_mode_and_stays_visual_block_in_normal_mode() {
             .unwrap()
     );
     assert!(
-        app.shortcut(&KeyEvent::new(Key::char('i'), true, false, NONE).text("i"), &mut ctx)
-            .unwrap()
+        app.shortcut(
+            &KeyEvent::new(Key::char('i'), true, false, NONE).text("i"),
+            &mut ctx
+        )
+        .unwrap()
     );
     assert!(app.shortcut(&ctrl_v, &mut ctx).unwrap());
     assert_eq!(app.current().unwrap().doc.text, "dictated");
